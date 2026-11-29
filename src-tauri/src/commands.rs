@@ -153,10 +153,16 @@ pub async fn disconnect(
 pub async fn list_databases(
     state: State<'_, DbState>,
     connection_id: String,
+    reconnect: Option<bool>,
 ) -> Result<Vec<String>, String> {
     let session = session(&state, &connection_id).await?;
     let creds = session.creds.clone();
     let mut conn = session.conn.lock().await;
+    if reconnect.unwrap_or(false) {
+        // A network outage can leave a socket half-open without a usable
+        // transport error. Manual refresh must not reuse that socket.
+        *conn = crate::db::EngineConn::Closed;
+    }
     crate::db::list_databases(&mut conn, &creds).await
 }
 

@@ -77,7 +77,7 @@ import {
   defineSqlThemes,
   registerSqlEditor,
   setSqlCatalog,
-  SQL_SNIPPETS,
+  sqlSnippets,
 } from "./sql/editor";
 import { applyTheme, sqlEditorTheme, storedTheme, type ColorScheme } from "./theme";
 import { SAMPLE_DBML } from "./sql/dbml";
@@ -1064,7 +1064,7 @@ export default function App() {
 
   async function refreshConnection(id: string) {
     try {
-      const databases = await listDatabases(id);
+      const databases = await listDatabases(id, true);
       setConnections((current) =>
         current.map((connection) => (connection.id === id ? { ...connection, databases } : connection)),
       );
@@ -1122,20 +1122,26 @@ export default function App() {
     const databases =
       database && !known.some((item) => item.toLowerCase() === database.toLowerCase()) ? [database, ...known] : known;
     let cancel = false;
-    Promise.all([listObjects(connectionId, database), listAllColumns(connectionId, database)])
-      .then(([objects, columns]) => {
-        if (cancel) return;
-        setSqlCatalog({
-          engine,
-          database,
-          databases,
-          tables: objects.filter((object) => object.kind === "table" || object.kind === "view"),
-          routines: objects.filter((object) => object.kind === "procedure" || object.kind === "function"),
-          columns,
-        });
+    const loadCatalog = async (target: string) => {
+      const [objects, columns] = await Promise.all([
+        listObjects(connectionId, target), listAllColumns(connectionId, target),
+      ]);
+      return {
+        engine, database: target, databases,
+        tables: objects.filter((object) => object.kind === "table" || object.kind === "view"),
+        routines: objects.filter((object) => object.kind === "procedure" || object.kind === "function"),
+        columns,
+      };
+    };
+    // Clear the previous tab's metadata before any asynchronous request.
+    const initial = { ...emptyCatalog(engine), database, databases };
+    setSqlCatalog(initial, loadCatalog);
+    loadCatalog(database)
+      .then((loaded) => {
+        if (!cancel) setSqlCatalog(loaded, loadCatalog);
       })
       .catch(() => {
-        if (!cancel) setSqlCatalog(emptyCatalog(engine));
+        if (!cancel) setSqlCatalog(initial, loadCatalog);
       });
     return () => {
       cancel = true;
@@ -1335,8 +1341,8 @@ export default function App() {
               action: () => void exportResults("json"),
             },
             { label: "sep" },
-            ...SQL_SNIPPETS.filter((snippet) =>
-              ["select", "ins", "upd", "join", "createproc"].includes(snippet.label),
+            ...sqlSnippets(activeConnection?.engine ?? "postgres").filter((snippet) =>
+              ["select", "ins", "upd", "join", "cte", "page", "createtable", "createproc"].includes(snippet.label),
             ).map((snippet) => ({
               label: `Insert ${snippet.detail}`,
               hint: "",

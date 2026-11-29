@@ -7,6 +7,7 @@ export type SqlCatalog = {
   tables: Array<{ schema: string; name: string; kind: string }>;
   columns: Array<{ schema: string; table: string; name: string; dataType: string }>;
   routines: Array<{ schema: string; name: string; kind: string }>;
+  catalogs?: Record<string, SqlCatalog>;
 };
 
 export type SqlSnippet = {
@@ -95,6 +96,19 @@ export const SQL_SNIPPETS: SqlSnippet[] = [
     insertText: "CREATE FUNCTION ${1:function_name}()\nRETURNS ${2:int}\nAS\nBEGIN\n    RETURN ${3:0};\nEND;",
   },
 ];
+
+export function sqlSnippets(engine: EngineKind, snippets = SQL_SNIPPETS): SqlSnippet[] {
+  const shared = snippets.filter((item) => !["createproc", "createfn"].includes(item.label));
+  const extras: SqlSnippet[] = [
+    { label: "exists", detail: "SELECT WHERE EXISTS", documentation: "Filter using a correlated subquery", insertText: "SELECT ${1:t}.*\nFROM ${2:table} AS ${1:t}\nWHERE EXISTS (\n    SELECT 1 FROM ${3:other_table} AS o\n    WHERE o.${4:id} = ${1:t}.${4:id}\n);" },
+    { label: "case", detail: "CASE WHEN", documentation: "Conditional expression", insertText: "CASE WHEN ${1:condition} THEN ${2:value} ELSE ${3:other_value} END AS ${4:alias}" },
+    { label: "rownumber", detail: "ROW_NUMBER OVER", documentation: "Number rows within a partition", insertText: "ROW_NUMBER() OVER (PARTITION BY ${1:column} ORDER BY ${2:column} DESC) AS ${3:row_num}" },
+    { label: "createtable", detail: "CREATE TABLE", documentation: "Create a table with a primary key", insertText: "CREATE TABLE ${1:table_name} (\n    ${2:id} INT PRIMARY KEY,\n    ${3:name} VARCHAR(255) NOT NULL\n);" },
+    { label: "page", detail: "SELECT paginated rows", documentation: "Pagination with deterministic ordering", insertText: engine === "mssql" ? "SELECT ${1:*}\nFROM ${2:table}\nORDER BY ${3:id}\nOFFSET ${4:0} ROWS FETCH NEXT ${5:100} ROWS ONLY;" : "SELECT ${1:*}\nFROM ${2:table}\nORDER BY ${3:id}\nLIMIT ${4:100} OFFSET ${5:0};" },
+  ];
+  if (engine === "mssql") extras.push(...snippets.filter((item) => ["createproc", "createfn"].includes(item.label)));
+  return [...shared, ...extras];
+}
 
 const SHARED_FUNCTIONS = ["COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NULLIF", "CAST", "UPPER", "LOWER", "TRIM", "ROUND", "ABS", "CONCAT", "REPLACE", "ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD"];
 
@@ -185,7 +199,7 @@ type Tok = {
   end: number;
 };
 
-type TableRef = { schema: string; name: string; alias: string };
+type TableRef = { schema: string; name: string; alias: string; database?: string };
 
 const QUOTED_IDENT = "`[^`]*`";
 const IDENT = `(?:\\[[^\\]]+\\]|${QUOTED_IDENT}|"[^"]*"|[A-Za-z_][A-Za-z0-9_@#$]*)`;
@@ -193,6 +207,23 @@ const DOTTED = new RegExp(`(${IDENT}(?:\\s*\\.\\s*${IDENT})*)\\s*\\.\\s*([A-Za-z
 
 export function emptyCatalog(engine: EngineKind): SqlCatalog {
   return { engine, database: "", databases: [], tables: [], columns: [], routines: [] };
+}
+
+/** Only request databases explicitly qualified in SQL; never scan the server. */
+export function completionDatabases(sql: string, offset: number, catalog: SqlCatalog): string[] {
+  if (catalog.engine === "postgres") return [];
+  const statement = locateStatement(sql, offset);
+  if (statement.literal) return [];
+  const tokens = tokenize(statement.text);
+  return catalog.databases.filter((database) =>
+    !same(database, catalog.database) && tokens.some((token, index) =>
+      token.kind === "ident" && same(token.text, database) && tokens[index + 1]?.text === "."),
+  );
+}
+
+function databaseCatalog(catalog: SqlCatalog, database: string): SqlCatalog | undefined {
+  if (same(catalog.database, database)) return catalog;
+  return Object.values(catalog.catalogs ?? {}).find((item) => same(item.database, database));
 }
 
 export function sqlFunctions(engine: EngineKind): string[] {
@@ -224,7 +255,7 @@ export function buildSqlSuggestions(input: {
   if (clause === "table") return unique(tableClause(input.catalog, word, completeTokens));
   if (clause === "routine") return unique(routines(input.catalog, word));
   if (clause === "column") return unique(columnClause(input.catalog, refs, input.functions, word, completeTokens));
-  return unique(statementClause(input.snippets, input.functions, word));
+  return unique(statementClause(sqlSnippets(input.catalog.engine, input.snippets), input.functions, word));
 }
 
 function statementClause(snippets: SqlSnippet[], functions: string[], word: string): SqlSuggestion[] {
@@ -457,6 +488,17 @@ function membersAfterDot(
   word: string,
 ): SqlSuggestion[] {
   if (!parts.length) return [];
+  const alias = parts.length === 1 && refs.filter((ref) => ref.alias && same(ref.alias, parts[0]));
+  if (alias && alias.length && clause !== "table") return columnsOf(catalog, alias, word, "1");
+  if (catalog.engine !== "postgres" && isDatabase(catalog, parts[0])) {
+    const target = databaseCatalog(catalog, parts[0]);
+    if (!target) return [];
+    if (parts.length === 1) return databaseTail(target, parts[0], word);
+    if (parts.length === 2 && catalog.engine !== "mysql") {
+      return tablesOf(target, target.tables.filter((table) => same(table.schema, parts[1])), word, true, "1");
+    }
+    return tableColumns(target, catalog.engine === "mysql" ? "" : parts[parts.length - 2], parts[parts.length - 1], clause, word);
+  }
   if (parts.length === 1) return onePart(parts[0], clause, catalog, refs, word);
   if (parts.length === 2) return twoParts(parts[0], parts[1], clause, catalog, word);
   return tableColumns(catalog, parts[parts.length - 2] ?? "", parts[parts.length - 1] ?? "", clause, word);
@@ -566,13 +608,14 @@ function tablesOf(
   return items;
 }
 
-function columnsOf(catalog: SqlCatalog, refs: Array<{ schema: string; name: string }>, word: string, sort: string): SqlSuggestion[] {
+function columnsOf(catalog: SqlCatalog, refs: Array<{ schema: string; name: string; database?: string }>, word: string, sort: string): SqlSuggestion[] {
   const items: SqlSuggestion[] = [];
   const seen = new Set<string>();
-  for (const column of catalog.columns) {
-    const hit = refs.some((ref) => same(ref.name, column.table) && (!ref.schema || same(ref.schema, column.schema)));
+  const sources = [catalog, ...Object.values(catalog.catalogs ?? {})];
+  for (const source of sources) for (const column of source.columns) {
+    const hit = refs.some((ref) => same(ref.database ?? catalog.database, source.database) && same(ref.name, column.table) && (!ref.schema || same(ref.schema, column.schema)));
     if (!hit || !starts(word, column.name)) continue;
-    const key = `${column.schema}.${column.table}.${column.name}`.toLowerCase();
+    const key = `${source.database}.${column.schema}.${column.table}.${column.name}`.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     items.push({
@@ -580,7 +623,7 @@ function columnsOf(catalog: SqlCatalog, refs: Array<{ schema: string; name: stri
       kind: "column",
       insertText: plainIdent(catalog.engine, column.name),
       filterText: column.name,
-      detail: `${column.schema ? `${column.schema}.` : ""}${column.table} · ${column.dataType}`,
+      detail: `${source.database}.${column.schema ? `${column.schema}.` : ""}${column.table} · ${column.dataType}`,
       sort: `${sort}${column.name}`,
     });
   }
@@ -646,16 +689,21 @@ function referencedTables(tokens: Tok[], catalog: SqlCatalog): TableRef[] {
     } else if (tokens[cursor]?.kind === "ident") {
       alias = tokens[cursor].text;
     }
-    const matched = matchQualified(qualified.parts, catalog);
+    const remote = catalog.engine !== "postgres" && qualified.parts.length > 1 && isDatabase(catalog, qualified.parts[0]);
+    const database = remote ? qualified.parts[0] : catalog.database;
+    const source = databaseCatalog(catalog, database);
+    const parts = remote ? qualified.parts.slice(1) : qualified.parts;
+    const matched = source ? matchQualified(parts, source) : [];
     if (!matched.length) {
       refs.push({
-        schema: qualified.parts.length > 1 ? qualified.parts[qualified.parts.length - 2] : "",
+        schema: parts.length > 1 ? parts[parts.length - 2] : "",
+        database,
         name: qualified.parts[qualified.parts.length - 1],
         alias,
       });
       continue;
     }
-    for (const table of matched) refs.push({ schema: table.schema, name: table.name, alias });
+    for (const table of matched) refs.push({ schema: table.schema, name: table.name, alias, database });
   }
   return refs;
 }

@@ -473,7 +473,7 @@ export function buildTableStatements(input: {
   nextIndexes: IndexDraft[];
   previousRelations: RelationDraft[];
   nextRelations: RelationDraft[];
-}): { statements: string[]; error: string } {
+}): { statements: string[]; error: string; mysqlOrder?: string[] } {
   const ready = usable(input.next);
   if (!ready.length) return { statements: [], error: "Add at least one column." };
   if (input.engine !== "mysql" && !input.schema.trim()) {
@@ -505,20 +505,8 @@ export function buildTableStatements(input: {
     ...ready.filter((column) => !column.originalName).map((column) => column.name),
   ];
   const orderChanged = naturalOrder.some((name, index) => name !== (ready[index]?.originalName || ready[index]?.name));
-  if (orderChanged) {
-    const onlyOrderChanged = ready.length === input.previous.length
-      && ready.every((column) => {
-        const old = input.previous.find((item) => item.name === column.originalName);
-        return old && sameDraft(old, column);
-      })
-      && (input.originalSchema ?? input.schema) === input.schema
-      && input.previousIndexes.length === input.nextIndexes.length
-      && input.previousIndexes.every((item, index) => sameDraft(item, input.nextIndexes[index]))
-      && input.previousRelations.length === input.nextRelations.length
-      && input.previousRelations.every((item, index) => sameDraft(item, input.nextRelations[index]));
-    if (!onlyOrderChanged) return { statements: [], error: "Save other design changes before changing column order." };
-    if (input.engine !== "mssql") return { statements: [], error: "Reordering existing columns is currently supported for SQL Server. New tables use the displayed order on all engines." };
-    return { statements: [reorderMssqlColumns(input.schema, input.name, ready.map((column) => column.name))], error: "" };
+  if (orderChanged && input.engine === "postgres") {
+    return { statements: [], error: "PostgreSQL does not support changing the physical order of existing columns. New tables use the displayed order." };
   }
   const sourceSchema = (input.originalSchema ?? input.schema).trim();
   const move = moveTableSchemaSql(input.engine, sourceSchema, input.schema, input.name);
@@ -555,13 +543,13 @@ export function buildTableStatements(input: {
     ...createdRelations.map((relation) => createRelationSql(input.engine, workSchema, input.name, relation)),
   ];
   return {
-    statements: [...prefix, ...beforeMove, ...(move ? [move] : []), ...afterMove],
+    statements: orderChanged && input.engine === "mssql"
+      ? [reorderMssqlColumns(input.schema, input.name, ready.map((column) => column.name),
+          [...prefix, ...beforeMove, ...(move ? [move] : []), ...afterMove])]
+      : [...prefix, ...beforeMove, ...(move ? [move] : []), ...afterMove],
     error: "",
+    mysqlOrder: orderChanged && input.engine === "mysql" ? ready.map((column) => column.name) : undefined,
   };
-}
-
-function sameDraft<T extends object>(previous: T, next: T): boolean {
-  return (Object.keys(previous) as Array<keyof T>).every((key) => JSON.stringify(previous[key]) === JSON.stringify(next[key]));
 }
 
 function validateIndexes(engine: EngineKind, indexes: IndexDraft[], columns: Set<string>): string {

@@ -23,8 +23,8 @@ export function disconnectServer(connectionId: string): Promise<void> {
   return invoke("disconnect", { connectionId });
 }
 
-export function listDatabases(connectionId: string): Promise<string[]> {
-  return invoke<string[]>("list_databases", { connectionId });
+export function listDatabases(connectionId: string, reconnect = false): Promise<string[]> {
+  return invoke<string[]>("list_databases", { connectionId, reconnect });
 }
 
 export function listObjects(connectionId: string, database: string): Promise<DbObject[]> {

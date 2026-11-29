@@ -1,24 +1,30 @@
 import type { Monaco } from "@monaco-editor/react";
-import type { editor, Position } from "monaco-editor";
+import type { editor, Position, languages, CancellationToken } from "monaco-editor";
 import { format, type SqlLanguage } from "sql-formatter";
 import type { EngineKind } from "../types";
 import {
   buildSqlSuggestions,
+  completionDatabases,
   emptyCatalog,
   SQL_SNIPPETS,
   sqlFunctions,
+  sqlSnippets,
   type SqlCatalog,
   type SqlSuggestion,
 } from "./complete";
 
-export { emptyCatalog, SQL_SNIPPETS, type SqlCatalog };
+export { emptyCatalog, SQL_SNIPPETS, sqlSnippets, type SqlCatalog };
 
 let catalog: SqlCatalog = emptyCatalog("postgres");
 const engines = new WeakMap<editor.ITextModel, EngineKind>();
 let registered = false;
+let loadDatabase: ((database: string) => Promise<SqlCatalog>) | undefined;
+let pending = new Map<string, Promise<void>>();
 
-export function setSqlCatalog(next: SqlCatalog) {
+export function setSqlCatalog(next: SqlCatalog, loader?: (database: string) => Promise<SqlCatalog>) {
   catalog = next;
+  loadDatabase = loader;
+  pending = new Map();
 }
 
 export function bindModelEngine(model: editor.ITextModel, engine: EngineKind) {
@@ -93,8 +99,30 @@ export function registerSqlEditor(monaco: Monaco) {
 
   monaco.languages.registerCompletionItemProvider("sql", {
     triggerCharacters: [".", " ", "("],
-    provideCompletionItems(model: editor.ITextModel, position: Position) {
+    async provideCompletionItems(model: editor.ITextModel, position: Position, _context: languages.CompletionContext, token: CancellationToken) {
       const engine = engines.get(model) ?? catalog.engine;
+      const snapshot = catalog;
+      const version = model.getVersionId();
+      const sql = model.getValue();
+      const offset = model.getOffsetAt(position);
+      const loader = loadDatabase;
+      if (loader) {
+        const requests = pending;
+        await Promise.all(completionDatabases(sql, offset, snapshot).map((database) => {
+          if (snapshot.catalogs?.[database]) return Promise.resolve();
+          let request = requests.get(database);
+          if (!request) {
+            request = loader(database).then((loaded) => {
+              if (catalog === snapshot) (snapshot.catalogs ??= {})[database] = loaded;
+            }).catch(() => undefined).finally(() => requests.delete(database));
+            requests.set(database, request);
+          }
+          return request;
+        }));
+      }
+      if (token.isCancellationRequested || model.isDisposed() || model.getVersionId() !== version || catalog !== snapshot) {
+        return { suggestions: [] };
+      }
       const word = model.getWordUntilPosition(position);
       const range = {
         startLineNumber: position.lineNumber,
@@ -103,9 +131,9 @@ export function registerSqlEditor(monaco: Monaco) {
         endColumn: word.endColumn,
       };
       const suggestions = buildSqlSuggestions({
-        sql: model.getValue(),
-        offset: model.getOffsetAt(position),
-        catalog: { ...catalog, engine },
+        sql,
+        offset,
+        catalog: { ...snapshot, engine },
         snippets: SQL_SNIPPETS,
         functions: sqlFunctions(engine),
       }).map((suggestion) => toCompletion(monaco, range, suggestion));

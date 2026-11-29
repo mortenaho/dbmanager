@@ -1,9 +1,60 @@
 import { quoteIdent } from "../types";
 
+/** Keep complete server definitions: MODIFY otherwise drops omitted attributes. */
+export function reorderMysqlColumns(database: string, table: string, columns: string[], createSql: string): string {
+  const start = createSql.indexOf("(");
+  const definitions = new Map<string, string>();
+  let depth = 1;
+  let quote = "";
+  let clauseStart = start + 1;
+  let closed = false;
+  const add = (clause: string) => {
+    const definition = clause.trim();
+    const match = /^`((?:``|[^`])+)`\s/.exec(definition);
+    if (match) definitions.set(match[1].replace(/``/g, "`"), definition);
+  };
+  for (let index = start + 1; start >= 0 && index < createSql.length; index += 1) {
+    const char = createSql[index];
+    if (quote) {
+      if (char === "\\" && quote !== "`") index += 1;
+      else if (char === quote) {
+        if (createSql[index + 1] === quote) index += 1;
+        else quote = "";
+      }
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "`") quote = char;
+    else if (char === "/" && createSql[index + 1] === "*") {
+      const end = createSql.indexOf("*/", index + 2);
+      if (end < 0) break;
+      index = end + 1;
+    } else if (char === "(") depth += 1;
+    else if (char === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        add(createSql.slice(clauseStart, index));
+        closed = true;
+        break;
+      }
+    } else if (char === "," && depth === 1) {
+      add(createSql.slice(clauseStart, index));
+      clauseStart = index + 1;
+    }
+  }
+  if (!closed || !columns.length || definitions.size !== columns.length || new Set(columns).size !== columns.length
+    || columns.some((name) => !definitions.has(name))) {
+    throw new Error("Table columns changed or their definitions could not be read. Reopen the designer before reordering.");
+  }
+  const clauses = columns.map((name, index) =>
+    `MODIFY COLUMN ${definitions.get(name)} ${index === 0 ? "FIRST" : `AFTER ${quoteIdent("mysql", columns[index - 1])}`}`,
+  );
+  return `ALTER TABLE ${quoteIdent("mysql", database)}.${quoteIdent("mysql", table)}\n  ${clauses.join(",\n  ")}`;
+}
+
 /** Rebuild ordinary SQL Server tables in one transaction using server metadata.
  * Features we cannot reproduce exactly are rejected before changing the table.
  */
-export function reorderMssqlColumns(schema: string, table: string, columns: string[]): string {
+export function reorderMssqlColumns(schema: string, table: string, columns: string[], changes: string[] = []): string {
   const literal = (text: string) => `N'${text.replace(/'/g, "''")}'`;
   const target = `${quoteIdent("mssql", schema)}.${quoteIdent("mssql", table)}`;
   const names = columns.map((name) => quoteIdent("mssql", name)).join(", ");
@@ -13,6 +64,7 @@ DECLARE @hadXactAbort bit = CASE WHEN @@OPTIONS & 16384 = 16384 THEN 1 ELSE 0 EN
 SET XACT_ABORT ON;
 BEGIN TRY
   BEGIN TRANSACTION;
+${changes.map((statement) => `  EXEC sys.sp_executesql ${literal(statement)};`).join("\n")}
   DECLARE @target nvarchar(517) = ${literal(target)}, @id int = OBJECT_ID(${literal(target)}, 'U');
   IF @id IS NULL THROW 50000, 'Table no longer exists.', 1;
   DECLARE @count bigint, @sql nvarchar(max);
