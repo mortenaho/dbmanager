@@ -125,7 +125,7 @@ ${changes.map((statement) => `  EXEC sys.sp_executesql ${literal(statement)};`).
         WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 1 ORDER BY ic.index_column_id FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, N'') + N')' ELSE N'' END
     + CASE WHEN i.has_filter = 1 THEN N' WHERE ' + i.filter_definition ELSE N'' END
     + N' WITH (PAD_INDEX = ' + CASE WHEN i.is_padded = 1 THEN N'ON' ELSE N'OFF' END
-    + N', FILLFACTOR = ' + CONVERT(nvarchar(3), i.fill_factor)
+    + N', FILLFACTOR = ' + CONVERT(nvarchar(3), CASE WHEN i.fill_factor = 0 THEN 100 ELSE i.fill_factor END)
     + N', IGNORE_DUP_KEY = ' + CASE WHEN i.ignore_dup_key = 1 THEN N'ON' ELSE N'OFF' END
     + N', STATISTICS_NORECOMPUTE = ' + CASE WHEN s.no_recompute = 1 THEN N'ON' ELSE N'OFF' END
     + N', ALLOW_ROW_LOCKS = ' + CASE WHEN i.allow_row_locks = 1 THEN N'ON' ELSE N'OFF' END
