@@ -80,7 +80,40 @@ pub fn plan_writes(engine: EngineKind, sql: &str) -> Result<Vec<WritePlan>, Stri
     let tokens = lex(sql);
     let mut writes = Vec::new();
     let mut problems = Vec::new();
-    for (index, (start, end)) in statement_ranges(sql, &tokens).into_iter().enumerate() {
+    let ranges = if matches!(engine, EngineKind::Mssql) {
+        tokens
+            .split(|token| token.kind == TokenKind::Semi && eq(&token.text, "GO"))
+            .flat_map(|batch| {
+                let words = batch
+                    .iter()
+                    .take(4)
+                    .map(|token| token.text.to_ascii_uppercase())
+                    .collect::<Vec<_>>();
+                let mut words = words.iter().map(String::as_str);
+                let definition = match words.next() {
+                    Some("CREATE" | "ALTER") => {
+                        let mut kind = words.next();
+                        if kind == Some("OR") && words.next() == Some("ALTER") {
+                            kind = words.next();
+                        }
+                        matches!(
+                            kind,
+                            Some("PROC" | "PROCEDURE" | "FUNCTION" | "VIEW" | "TRIGGER" | "SCHEMA")
+                        )
+                    }
+                    _ => false,
+                };
+                if definition {
+                    Vec::new()
+                } else {
+                    statement_ranges(sql, batch)
+                }
+            })
+            .collect::<Vec<_>>()
+    } else {
+        statement_ranges(sql, &tokens)
+    };
+    for (index, (start, end)) in ranges.into_iter().enumerate() {
         match parse_statement(engine, sql, &tokens, start, end, index) {
             Ok(Some(plan)) => writes.push(plan),
             Ok(None) => {}
@@ -1307,7 +1340,7 @@ fn preview(sql: &str, start: usize, end: usize) -> String {
 
 fn statement_ranges(sql: &str, tokens: &[Token]) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
-    let mut start = 0usize;
+    let mut start = tokens.first().map_or(0, |token| token.start);
     let mut depth = 0i32;
     for token in tokens {
         match token.kind {
@@ -1322,7 +1355,7 @@ fn statement_ranges(sql: &str, tokens: &[Token]) -> Vec<(usize, usize)> {
             _ => {}
         }
     }
-    if let Some(range) = trimmed_range(sql, start, sql.len()) {
+    if let Some(range) = trimmed_range(sql, start, tokens.last().map_or(start, |token| token.end)) {
         ranges.push(range);
     }
     ranges
@@ -1779,6 +1812,42 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("data-modifying CTE"));
         assert!(error.contains("was not executed"));
+    }
+
+    #[test]
+    fn mssql_module_bodies_are_not_planned_as_executed_writes() {
+        for definition in [
+            "CREATE PROCEDURE",
+            "ALTER PROC",
+            "CREATE OR ALTER PROCEDURE",
+            "CREATE TRIGGER",
+            "ALTER FUNCTION",
+        ] {
+            let sql = format!(
+                "-- SSMS\r\n{definition} dbo.p @RequestId BIGINT AS BEGIN SET NOCOUNT ON; DELETE FROM dbo.Attachment WHERE RequestId = @RequestId; END\r\nGO\r\nDELETE FROM dbo.Logs WHERE id = 2;\r\nGO\r\n"
+            );
+            let plans = plan_writes(EngineKind::Mssql, &sql).unwrap();
+            assert_eq!(plans.len(), 1, "{definition}");
+            assert_eq!(plans[0].where_sql, "id = 2");
+            assert!(!snapshot_sql(EngineKind::Mssql, &plans[0], false).contains("@RequestId"));
+        }
+        assert!(
+            plan_writes(
+                EngineKind::Mssql,
+                "CREATE PROC dbo.p AS BEGIN SET NOCOUNT ON; DELETE FROM dbo.T WHERE id = @id; END"
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            plan_writes(
+                EngineKind::Mssql,
+                "CREATE TABLE dbo.T (id int); DELETE FROM dbo.T WHERE id = 1;"
+            )
+            .unwrap()
+            .len(),
+            1
+        );
     }
 
     #[test]
