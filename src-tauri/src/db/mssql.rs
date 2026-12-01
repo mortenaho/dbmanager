@@ -513,8 +513,8 @@ pub async fn execute(client: &mut MssqlClient, sql: &str, max_rows: usize) -> Ou
 }
 
 async fn execute_one_batch(client: &mut MssqlClient, sql: &str, max_rows: usize) -> Outcome {
-    // Module definitions must be sent as a SQL batch, preserving their body.
-    if batch_defines_module(sql) {
+    // Schema and module definitions require a standalone SQL batch.
+    if batch_defines_module_or_schema(sql) {
         return execute_session_batch(client, sql).await;
     }
     // simple_query discards the DONE token, which is the only place SQL Server
@@ -716,7 +716,7 @@ async fn execute_counted(client: &mut MssqlClient, sql: &str) -> Outcome {
     }
 }
 
-fn batch_defines_module(sql: &str) -> bool {
+fn batch_defines_module_or_schema(sql: &str) -> bool {
     let words = statement_words(sql);
     let mut words = words.iter().map(String::as_str);
     match words.next() {
@@ -728,7 +728,10 @@ fn batch_defines_module(sql: &str) -> bool {
                 }
                 kind = words.next();
             }
-            matches!(kind, Some("PROC" | "PROCEDURE" | "FUNCTION" | "VIEW" | "TRIGGER"))
+            matches!(
+                kind,
+                Some("PROC" | "PROCEDURE" | "FUNCTION" | "VIEW" | "TRIGGER" | "SCHEMA")
+            )
         }
         Some("ALTER") => matches!(
             words.next(),
@@ -1196,21 +1199,28 @@ fn format_type(name: &str, max_length: i32, precision: i32, scale: i32) -> Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{batch_changes_session, batch_defines_module, batch_returns_rows, split_go_batches};
+    use super::{
+        batch_changes_session, batch_defines_module_or_schema, batch_returns_rows, split_go_batches,
+    };
 
     #[test]
     fn module_definitions_use_raw_batches() {
         for sql in [
             "CREATE PROCEDURE test AS BEGIN SELECT * FROM platform.Users; END;",
+            "/* SSMS schema */\r\nCREATE SCHEMA [Auth]\r\n",
             "-- Generated\nCREATE OR ALTER PROC dbo.test AS SELECT 1;",
             "ALTER FUNCTION dbo.f() RETURNS int AS BEGIN RETURN 1; END;",
             "CREATE VIEW dbo.v AS SELECT 1 AS id;",
             "CREATE TRIGGER dbo.t ON dbo.x AFTER INSERT AS SELECT 1;",
         ] {
-            assert!(batch_defines_module(sql), "{sql}");
+            assert!(batch_defines_module_or_schema(sql), "{sql}");
         }
-        assert!(!batch_defines_module("CREATE TABLE dbo.t (id int);"));
-        assert!(!batch_defines_module("SELECT 'CREATE PROCEDURE';"));
+        assert!(!batch_defines_module_or_schema(
+            "CREATE TABLE dbo.t (id int);"
+        ));
+        assert!(!batch_defines_module_or_schema(
+            "SELECT 'CREATE PROCEDURE';"
+        ));
     }
 
     #[test]

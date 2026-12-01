@@ -411,8 +411,32 @@ pub fn read_text_file(path: String, max_bytes: Option<u64>) -> Result<String, St
         ));
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    String::from_utf8(bytes).map_err(|_| {
-        "This file is not a UTF-8 text script. Open a .sql backup/script file instead.".into()
+    decode_script_text(bytes)
+}
+
+fn decode_script_text(bytes: Vec<u8>) -> Result<String, String> {
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        let little_endian = bytes[0] == 0xff;
+        if (bytes.len() - 2) % 2 != 0 {
+            return Err("The UTF-16 script has an incomplete code unit.".into());
+        }
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| {
+                let pair = [pair[0], pair[1]];
+                if little_endian {
+                    u16::from_le_bytes(pair)
+                } else {
+                    u16::from_be_bytes(pair)
+                }
+            })
+            .collect();
+        return String::from_utf16(&units)
+            .map_err(|_| "The script contains invalid UTF-16 text.".into());
+    }
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    String::from_utf8(bytes.to_vec()).map_err(|_| {
+        "This file is not a UTF-8 or UTF-16 text script. Open a .sql backup/script file instead.".into()
     })
 }
 
@@ -485,7 +509,34 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::decode_base64;
+    use super::{decode_base64, decode_script_text};
+
+    #[test]
+    fn decodes_ssms_scripts() {
+        let sql = "USE [master]\r\nGO\r\n-- فارسی 😀";
+        for little_endian in [true, false] {
+            let mut bytes = if little_endian {
+                vec![0xff, 0xfe]
+            } else {
+                vec![0xfe, 0xff]
+            };
+            for unit in sql.encode_utf16() {
+                bytes.extend(if little_endian {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            assert_eq!(decode_script_text(bytes).unwrap(), sql);
+        }
+        assert_eq!(decode_script_text(sql.as_bytes().to_vec()).unwrap(), sql);
+        assert_eq!(
+            decode_script_text(b"\xef\xbb\xbfSELECT 1".to_vec()).unwrap(),
+            "SELECT 1"
+        );
+        assert!(decode_script_text(vec![0xff, 0xfe, 0x41]).is_err());
+        assert!(decode_script_text(vec![0xff, 0xfe, 0x00, 0xd8]).is_err());
+    }
 
     #[test]
     fn decodes_base64() {
