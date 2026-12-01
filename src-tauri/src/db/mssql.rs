@@ -747,10 +747,11 @@ fn batch_defines_module_or_schema(sql: &str) -> bool {
 
 fn batch_changes_session(sql: &str) -> bool {
     split_statements(sql).into_iter().any(|statement| {
+        let words = statement_words(&statement);
         matches!(
-            statement_words(&statement).first().map(String::as_str),
+            words.first().map(String::as_str),
             Some("BEGIN" | "COMMIT" | "ROLLBACK" | "SAVE" | "USE" | "SET")
-        )
+        ) || words.windows(2).any(|words| words[0] == "SET" && words[1] == "IDENTITY_INSERT")
     })
 }
 
@@ -1302,5 +1303,7 @@ mod tests {
         }
         assert!(!batch_changes_session(&batches[2]));
         assert!(!batch_changes_session(&batches[4]));
+        assert!(batch_changes_session("INSERT dbo.T (id) VALUES (1)\r\nSET IDENTITY_INSERT dbo.T OFF"));
+        assert!(!batch_changes_session("INSERT dbo.T (note) VALUES (N'SET IDENTITY_INSERT dbo.T OFF')"));
     }
 }
