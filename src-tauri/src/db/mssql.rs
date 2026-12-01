@@ -74,6 +74,10 @@ pub async fn use_database(client: &mut MssqlClient, database: &str) -> Result<()
     exec(client, &statement).await
 }
 
+pub fn starts_with_use(sql: &str) -> bool {
+    statement_words(sql).first().is_some_and(|word| word == "USE")
+}
+
 pub async fn list_databases(client: &mut MssqlClient) -> Result<Vec<String>, String> {
     let rows = query_rows(client, "SELECT name FROM sys.databases ORDER BY name", &[]).await?;
     Ok(rows.iter().filter_map(|row| cell(row, 0)).collect())
@@ -1202,6 +1206,14 @@ mod tests {
     use super::{
         batch_changes_session, batch_defines_module_or_schema, batch_returns_rows, split_go_batches,
     };
+
+    #[test]
+    fn explicit_initial_database_overrides_editor_database() {
+        assert!(super::starts_with_use("USE [master]\r\nGO\r\nCREATE DATABASE [OmniFlow]"));
+        assert!(super::starts_with_use("/* SSMS */\n-- context\nuse [master];"));
+        assert!(!super::starts_with_use("SELECT 'USE master'"));
+        assert!(!super::starts_with_use("SELECT 1; USE [master]"));
+    }
 
     #[test]
     fn module_definitions_use_raw_batches() {

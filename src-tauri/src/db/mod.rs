@@ -766,7 +766,7 @@ pub async fn execute_on(
         ensure_open(conn, creds).await?;
         let prepare = match conn {
             EngineConn::Mysql(inner) if switch_database => mysql::use_database(inner, database).await,
-            EngineConn::Mssql(client) if switch_database => {
+            EngineConn::Mssql(client) if switch_database && !mssql::starts_with_use(sql) => {
                 mssql::use_database(client, database).await
             }
             _ => Ok(()),
