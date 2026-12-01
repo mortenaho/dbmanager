@@ -78,8 +78,6 @@ pub fn starts_with_use(sql: &str) -> bool {
     statement_words(sql).first().is_some_and(|word| word == "USE")
 }
 
-/tmp/dbmanager-routine-format.rs:
-
 /// Extract definitions only: a full SSMS export may also create tables and insert data.
 pub fn routine_update_sql(sql: &str) -> Result<(String, usize), String> {
     let mut output = Vec::new();
@@ -1282,8 +1280,6 @@ mod tests {
         batch_changes_session, batch_defines_module_or_schema, batch_returns_rows, split_go_batches,
     };
 
-
-mod tests {
     #[test]
     fn routine_updates_skip_table_and_data_statements() {
         let (sql, count) = super::routine_update_sql(
