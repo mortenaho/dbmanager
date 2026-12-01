@@ -547,7 +547,7 @@ export default function App() {
     });
   }
 
-  async function runQuery() {
+  async function runQuery(updateRoutines = false) {
     if (detailsActiveRef.current || designActiveRef.current || tableDesignRef.current) return;
     const tab = tabsRef.current.find((item) => item.id === activeRef.current);
     if (!tab || tab.running) return;
@@ -567,7 +567,7 @@ export default function App() {
       activePane: "results",
     });
     try {
-      const response = await executeSql(tab.connectionId, tab.database, target.sql);
+      const response = await executeSql(tab.connectionId, tab.database, target.sql, 5000, updateRoutines);
       if (!isCurrentRun(tab.id, token)) return;
       if (target.selected) {
         response.messages = [{ level: "info", text: "Executed the selected text." }, ...response.messages];
@@ -1304,6 +1304,13 @@ export default function App() {
           onDismiss={() => setMenu(null)}
           items={[
             { label: "Execute", hint: "F5", icon: <PlayIcon />, disabled: editorLocked || !activeTab || activeTab.running, action: () => void runQuery() },
+            {
+              label: "Update functions, views and procedures from script",
+              hint: "",
+              icon: <PlayIcon />,
+              disabled: editorLocked || !activeTab || activeTab.running || activeConnection?.engine !== "mssql",
+              action: () => void runQuery(true),
+            },
             {
               label: "Cancel Executing Query",
               hint: "Esc",

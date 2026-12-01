@@ -803,6 +803,13 @@ pub async fn execute_on(
     Err("Connection is closed.".into())
 }
 
+pub fn routine_update_sql(engine: EngineKind, sql: &str) -> Result<(String, usize), String> {
+    if engine != EngineKind::Mssql {
+        return Err("Updating routines from a script is supported for SQL Server only.".into());
+    }
+    mssql::routine_update_sql(sql)
+}
+
 pub async fn capture_backup(
     conn: &mut EngineConn,
     creds: &Credentials,

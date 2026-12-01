@@ -117,8 +117,9 @@ export function executeSql(
   database: string,
   sql: string,
   maxRows = 5000,
+  updateRoutines = false,
 ): Promise<QueryResponse> {
-  return invoke<QueryResponse>("execute_sql", { connectionId, database, sql, maxRows });
+  return invoke<QueryResponse>("execute_sql", { connectionId, database, sql, maxRows, updateRoutines });
 }
 
 export function cancelSql(connectionId: string): Promise<void> {

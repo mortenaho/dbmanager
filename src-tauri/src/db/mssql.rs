@@ -78,6 +78,80 @@ pub fn starts_with_use(sql: &str) -> bool {
     statement_words(sql).first().is_some_and(|word| word == "USE")
 }
 
+/tmp/dbmanager-routine-format.rs:
+
+/// Extract definitions only: a full SSMS export may also create tables and insert data.
+pub fn routine_update_sql(sql: &str) -> Result<(String, usize), String> {
+    let mut output = Vec::new();
+    let mut count = 0;
+    for batch in split_go_batches(sql) {
+        let words = statement_words(&batch);
+        let head = words.iter().map(String::as_str).collect::<Vec<_>>();
+        let kind = match head.as_slice() {
+            ["CREATE", "OR", "ALTER", kind, ..] => Some(*kind),
+            ["CREATE" | "ALTER", kind, ..] => Some(*kind),
+            _ => None,
+        };
+        if matches!(kind, Some("PROC" | "PROCEDURE" | "FUNCTION" | "VIEW")) {
+            let (start, end) = first_keyword_range(&batch).ok_or("Invalid routine definition.")?;
+            let already_upsert = head.starts_with(&["CREATE", "OR", "ALTER"]);
+            let definition = if already_upsert {
+                batch
+            } else {
+                format!("{}CREATE OR ALTER{}", &batch[..start], &batch[end..])
+            };
+            output.push(definition);
+            count += 1;
+        } else if (head.first() == Some(&"USE")
+            && head.len() <= 2
+            && split_statements(&batch).len() == 1)
+            || matches!(
+                head.as_slice(),
+                ["SET", "ANSI_NULLS" | "QUOTED_IDENTIFIER", "ON" | "OFF"]
+            )
+        {
+            output.push(batch);
+        }
+    }
+    if count == 0 {
+        return Err("No SQL Server function, view, or procedure definitions were found. Separate definitions with GO.".into());
+    }
+    Ok((output.join("\nGO\n"), count))
+}
+
+fn first_keyword_range(sql: &str) -> Option<(usize, usize)> {
+    let mut offset = 0;
+    loop {
+        let rest = &sql[offset..];
+        offset += rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                .len();
+        let rest = &sql[offset..];
+        if rest.starts_with("--") {
+            offset += rest.find('\n')? + 1;
+        } else if rest.starts_with("/*") {
+            let mut depth = 1;
+            offset += 2;
+            while depth > 0 {
+                let rest = &sql[offset..];
+                if rest.starts_with("/*") {
+                    depth += 1;
+                    offset += 2;
+                } else if rest.starts_with("*/") {
+                    depth -= 1;
+                    offset += 2;
+                } else {
+                    offset += rest.chars().next()?.len_utf8();
+                }
+            }
+        } else {
+            let length = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+            return (length > 0).then_some((offset, offset + length));
+        }
+    }
+}
+
 pub async fn list_databases(client: &mut MssqlClient) -> Result<Vec<String>, String> {
     let rows = query_rows(client, "SELECT name FROM sys.databases ORDER BY name", &[]).await?;
     Ok(rows.iter().filter_map(|row| cell(row, 0)).collect())
@@ -1208,6 +1282,31 @@ mod tests {
         batch_changes_session, batch_defines_module_or_schema, batch_returns_rows, split_go_batches,
     };
 
+
+mod tests {
+    #[test]
+    fn routine_updates_skip_table_and_data_statements() {
+        let (sql, count) = super::routine_update_sql(
+            "USE [master]\nGO\nCREATE DATABASE [db]\nGO\nUSE [db]\nGO\nSET ANSI_NULLS ON\nGO\nCREATE TABLE dbo.T (id int)\nGO\nINSERT dbo.T VALUES (1)\nGO\n/* Export */\nCREATE   FUNCTION dbo.f() RETURNS int AS BEGIN RETURN 1; END\nGO\nSET QUOTED_IDENTIFIER ON\nGO\nALTER PROC dbo.p AS BEGIN DELETE FROM dbo.T WHERE id = 1; END\nGO\nCREATE OR ALTER VIEW dbo.v AS SELECT 1 AS id\nGO\nDELETE FROM dbo.T WHERE id = 1\nGO\nUSE [db]; DELETE FROM dbo.T WHERE id = 2\nGO\nSET ANSI_NULLS ON; DELETE FROM dbo.T WHERE id = 3",
+        ).unwrap();
+        assert_eq!(count, 3);
+        assert!(sql.contains("USE [db]"));
+        assert!(sql.contains("SET ANSI_NULLS ON"));
+        assert!(sql.contains("SET QUOTED_IDENTIFIER ON"));
+        assert!(sql.contains("/* Export */\nCREATE OR ALTER   FUNCTION"));
+        assert!(sql.contains("CREATE OR ALTER PROC"));
+        assert!(sql.contains("CREATE OR ALTER VIEW"));
+        assert!(!sql.contains("CREATE DATABASE"));
+        assert!(!sql.contains("CREATE TABLE"));
+        assert!(!sql.contains("INSERT dbo.T"));
+        assert_eq!(
+            sql.matches("DELETE FROM").count(),
+            1,
+            "Only the stored procedure body retains its DELETE"
+        );
+        assert!(super::routine_update_sql("SELECT 'CREATE PROCEDURE';").is_err());
+        assert!(super::routine_update_sql("CREATE TABLE dbo.T (id int)").is_err());
+    }
     #[test]
     fn explicit_initial_database_overrides_editor_database() {
         assert!(super::starts_with_use("USE [master]\r\nGO\r\nCREATE DATABASE [OmniFlow]"));

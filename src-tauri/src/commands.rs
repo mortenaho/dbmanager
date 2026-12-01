@@ -555,6 +555,7 @@ pub async fn execute_sql(
     database: String,
     sql: String,
     max_rows: Option<u32>,
+    update_routines: Option<bool>,
 ) -> Result<QueryResponse, String> {
     if sql.trim().is_empty() {
         return Err("The query is empty.".into());
@@ -567,6 +568,12 @@ pub async fn execute_sql(
         }
     };
     let database = database.trim();
+    let (sql, updated_routines) = if update_routines.unwrap_or(false) {
+        let (sql, count) = crate::db::routine_update_sql(session.creds.engine, &sql)?;
+        (sql, Some(count))
+    } else {
+        (sql, None)
+    };
     if let Some(warning) = crate::db::guard::unconditional_write_warning(&sql) {
         return blocked_write(&history, &session.creds, database, &sql, warning);
     }
@@ -589,7 +596,13 @@ pub async fn execute_sql(
         started,
     )
     .await;
-    finish_cancel(&session, &mut conn, result)
+    let mut response = finish_cancel(&session, &mut conn, result)?;
+    if let Some(count) = updated_routines {
+        response.messages.insert(0, crate::model::QueryMessage::info(format!(
+            "Updated {count} function/view/procedure definitions. Table creation and data statements were skipped."
+        )));
+    }
+    Ok(response)
 }
 
 async fn execute_sql_locked(
