@@ -22,7 +22,6 @@ export type DetailsTarget = {
 
 export function DetailsPane(props: {
   target: DetailsTarget;
-  onOpen: (object: DbObject) => void;
 }) {
   const countable = props.target.folder === "table" || props.target.folder === "view";
   const [visible, setVisible] = useState<ColumnId[]>(
@@ -126,7 +125,6 @@ export function DetailsPane(props: {
               key={key}
               className={`details-row ${selected === key ? "selected" : ""}`}
               onClick={() => setSelected(key)}
-              onDoubleClick={() => props.onOpen(object)}
             >
               {shown.map((column) => (
                 <div

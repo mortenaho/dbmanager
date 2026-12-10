@@ -348,23 +348,6 @@ export function ObjectExplorer({
     }
   }
 
-  function onRowDoubleClick(item: TreeItem) {
-    if (item.kind.type === "database") {
-      onNewQuery(item.kind.connection.id, item.kind.database);
-    } else if (item.kind.type === "object") {
-      const { connection, database, object, folder } = item.kind;
-      if (folder === "procedure" || folder === "function") onScriptRoutine(connection.id, database, object);
-      else {
-        onSelectTop(
-          connection.id,
-          database,
-          selectTopSql(connection.engine, object.schema, object.name),
-          objectTabTitle(connection.engine, object.schema, object.name),
-        );
-      }
-    }
-  }
-
   function onRowMenu(event: MouseEvent, item: TreeItem) {
     if (item.kind.type === "schemas" || item.kind.type === "schema") {
       const { connection, database } = item.kind;
@@ -546,7 +529,8 @@ export function ObjectExplorer({
                   selected={selected === item.id}
                   onClick={() => onRowClick(item)}
                   onDoubleClick={
-                    item.kind.type === "database" || item.kind.type === "object" ? () => onRowDoubleClick(item) : undefined
+                    // Second click is swallowed so a double-click does not collapse the node or open a query.
+                    item.kind.type === "database" || item.kind.type === "object" ? ignoreDoubleClick : undefined
                   }
                   onContextMenu={
                     item.kind.type === "server" ||
@@ -810,6 +794,8 @@ function pushFolder(
     }
   }
 }
+
+function ignoreDoubleClick() {}
 
 function statusRow(id: string, depth: number, label: string, tone: "status" | "error"): TreeItem {
   return { id, depth, label, icon: "none", canExpand: false, open: false, tone, kind: { type: "status" } };

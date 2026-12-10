@@ -72,6 +72,32 @@ test("snippets follow the SQL dialect and include pagination and table creation"
   assert.equal(suggest("createproc", { ...catalog, engine: "mysql" }).length, 0);
   assert(suggest("createtable").some((item) => item.snippet));
 });
+test("column names stay available in SELECT and comparisons", () => {
+  const select = "SELECT \nFROM dbo.Events";
+  assert(suggest(select, catalog, "SELECT ".length).some((item) => item.label === "LocalId"));
+  const compared = "SELECT * FROM dbo.Events WHERE LocalId = ";
+  const names = suggest(compared).map((item) => item.label);
+  assert(names.includes("LocalId"));
+  assert(names.includes("="));
+  assert(suggest("SELECT * FROM dbo.Events WHERE ").some((item) => item.label === "LocalId"));
+});
+test("schema prefix still lists its tables and databases", () => {
+  const items = suggest("SELECT * FROM dbo");
+  assert(items.some((item) => item.label === "dbo.Events"));
+  assert(items.some((item) => item.kind === "schema" && item.label === "dbo"));
+  assert(suggest("SELECT * FROM Arch").some((item) => item.kind === "database" && item.label === "Archive"));
+});
+test("snippet placeholders do not hide catalog names", () => {
+  const sql = "SELECT *\nFROM table\nWHERE condition";
+  const atTable = sql.indexOf("table") + "table".length;
+  const tables = suggest(sql, catalog, atTable);
+  assert(tables.some((item) => item.label === "dbo.Events"));
+  assert(tables.some((item) => item.kind === "database" && item.label === "Archive"));
+  assert(tables.every((item) => item.filterText === "table"));
+  const fields = suggest(sql);
+  assert(fields.some((item) => item.label === "LocalId"));
+  assert(fields.every((item) => item.filterText === "condition"));
+});
 const column = (name, originalName = name) => ({
   name, originalName, dataType: "int", length: 0, precision: 0, scale: 0,
   nullable: true, primaryKey: false, identity: false, seed: 1, increment: 1,

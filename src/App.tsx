@@ -85,7 +85,6 @@ import {
   engineLabel,
   errorText,
   objectTabTitle,
-  selectTopSql,
   type Connection,
   type EngineKind,
   type ConnectPayload,
@@ -1781,22 +1780,7 @@ export default function App() {
                   }}
                 />
               ) : details && detailsActive ? (
-                <DetailsPane
-                  target={details}
-                  onOpen={(object) => {
-                    if (!details.connection.id) return;
-                    if (details.folder === "procedure" || details.folder === "function") {
-                      void openRoutine(details.connection.id, details.database, object);
-                    } else {
-                      openTab(
-                        details.connection.id,
-                        details.database,
-                        selectTopSql(details.connection.engine, object.schema, object.name),
-                        objectTabTitle(details.connection.engine, object.schema, object.name),
-                      );
-                    }
-                  }}
-                />
+                <DetailsPane target={details} />
               ) : (
               <div className="editor-wrap">
                 {tabs.map((tab) => (

@@ -33,13 +33,13 @@ export const SQL_SNIPPETS: SqlSnippet[] = [
     label: "sel",
     detail: "SELECT",
     documentation: "Select rows from a table",
-    insertText: "SELECT ${1:*}\nFROM ${2:table}\nWHERE ${3:condition};",
+    insertText: "SELECT ${2:*}\nFROM ${1:table}\nWHERE ${3:condition};",
   },
   {
     label: "select",
     detail: "SELECT",
     documentation: "Select rows from a table",
-    insertText: "SELECT ${1:*}\nFROM ${2:table}\nWHERE ${3:condition};",
+    insertText: "SELECT ${2:*}\nFROM ${1:table}\nWHERE ${3:condition};",
   },
   {
     label: "ins",
@@ -63,31 +63,31 @@ export const SQL_SNIPPETS: SqlSnippet[] = [
     label: "join",
     detail: "INNER JOIN",
     documentation: "Join another table",
-    insertText: "INNER JOIN ${1:other} ON ${1:other}.${2:id} = ${3:table}.${2:id}",
+    insertText: "INNER JOIN ${1:other} ON ${1:other}.${2:column} = ${3:table}.${2:column}",
   },
   {
     label: "leftjoin",
     detail: "LEFT JOIN",
     documentation: "Left join another table",
-    insertText: "LEFT JOIN ${1:other} ON ${1:other}.${2:id} = ${3:table}.${2:id}",
+    insertText: "LEFT JOIN ${1:other} ON ${1:other}.${2:column} = ${3:table}.${2:column}",
   },
   {
     label: "cte",
     detail: "WITH",
     documentation: "Common table expression",
-    insertText: "WITH ${1:cte} AS (\n    SELECT ${2:*}\n    FROM ${3:table}\n)\nSELECT ${2:*}\nFROM ${1:cte};",
+    insertText: "WITH ${2:cte} AS (\n    SELECT ${3:*}\n    FROM ${1:table}\n)\nSELECT ${3:*}\nFROM ${2:cte};",
   },
   {
     label: "groupby",
     detail: "GROUP BY",
     documentation: "Group and aggregate",
-    insertText: "SELECT ${1:column}, COUNT(*) AS row_count\nFROM ${2:table}\nGROUP BY ${1:column}\nORDER BY row_count DESC;",
+    insertText: "SELECT ${2:column}, COUNT(*) AS row_count\nFROM ${1:table}\nGROUP BY ${2:column}\nORDER BY row_count DESC;",
   },
   {
     label: "createproc",
     detail: "CREATE PROCEDURE",
     documentation: "Stored procedure stub",
-    insertText: "CREATE PROCEDURE ${1:procedure_name}\nAS\nBEGIN\n    SELECT ${2:*}\n    FROM ${3:table};\nEND;",
+    insertText: "CREATE PROCEDURE ${2:procedure_name}\nAS\nBEGIN\n    SELECT ${3:*}\n    FROM ${1:table};\nEND;",
   },
   {
     label: "createfn",
@@ -100,11 +100,11 @@ export const SQL_SNIPPETS: SqlSnippet[] = [
 export function sqlSnippets(engine: EngineKind, snippets = SQL_SNIPPETS): SqlSnippet[] {
   const shared = snippets.filter((item) => !["createproc", "createfn"].includes(item.label));
   const extras: SqlSnippet[] = [
-    { label: "exists", detail: "SELECT WHERE EXISTS", documentation: "Filter using a correlated subquery", insertText: "SELECT ${1:t}.*\nFROM ${2:table} AS ${1:t}\nWHERE EXISTS (\n    SELECT 1 FROM ${3:other_table} AS o\n    WHERE o.${4:id} = ${1:t}.${4:id}\n);" },
+    { label: "exists", detail: "SELECT WHERE EXISTS", documentation: "Filter using a correlated subquery", insertText: "SELECT ${2:t}.*\nFROM ${1:table} AS ${2:t}\nWHERE EXISTS (\n    SELECT 1 FROM ${3:other_table} AS o\n    WHERE o.${4:column} = ${2:t}.${4:column}\n);" },
     { label: "case", detail: "CASE WHEN", documentation: "Conditional expression", insertText: "CASE WHEN ${1:condition} THEN ${2:value} ELSE ${3:other_value} END AS ${4:alias}" },
     { label: "rownumber", detail: "ROW_NUMBER OVER", documentation: "Number rows within a partition", insertText: "ROW_NUMBER() OVER (PARTITION BY ${1:column} ORDER BY ${2:column} DESC) AS ${3:row_num}" },
     { label: "createtable", detail: "CREATE TABLE", documentation: "Create a table with a primary key", insertText: "CREATE TABLE ${1:table_name} (\n    ${2:id} INT PRIMARY KEY,\n    ${3:name} VARCHAR(255) NOT NULL\n);" },
-    { label: "page", detail: "SELECT paginated rows", documentation: "Pagination with deterministic ordering", insertText: engine === "mssql" ? "SELECT ${1:*}\nFROM ${2:table}\nORDER BY ${3:id}\nOFFSET ${4:0} ROWS FETCH NEXT ${5:100} ROWS ONLY;" : "SELECT ${1:*}\nFROM ${2:table}\nORDER BY ${3:id}\nLIMIT ${4:100} OFFSET ${5:0};" },
+    { label: "page", detail: "SELECT paginated rows", documentation: "Pagination with deterministic ordering", insertText: engine === "mssql" ? "SELECT ${2:*}\nFROM ${1:table}\nORDER BY ${3:column}\nOFFSET ${4:0} ROWS FETCH NEXT ${5:100} ROWS ONLY;" : "SELECT ${2:*}\nFROM ${1:table}\nORDER BY ${3:column}\nLIMIT ${4:100} OFFSET ${5:0};" },
   ];
   if (engine === "mssql") extras.push(...snippets.filter((item) => ["createproc", "createfn"].includes(item.label)));
   return [...shared, ...extras];
@@ -132,6 +132,21 @@ const TABLE_KEYWORDS = new Set(["FROM", "JOIN", "INTO", "UPDATE", "TABLE"]);
 const COLUMN_KEYWORDS = new Set(["SELECT", "WHERE", "SET", "ON", "HAVING", "RETURNING", "BY", "AND", "OR", "WHEN", "THEN", "ELSE", "VALUES"]);
 const DATABASE_KEYWORDS = new Set(["USE", "DATABASE"]);
 const ROUTINE_KEYWORDS = new Set(["EXEC", "EXECUTE", "CALL"]);
+
+/** Defaults inserted by snippets. They are not typed filters unless a real object has that exact name. */
+const SNIPPET_PLACEHOLDERS = new Set([
+  "table",
+  "column",
+  "condition",
+  "other",
+  "other_table",
+  "other_value",
+  "procedure_name",
+  "function_name",
+  "table_name",
+  "row_num",
+  "cte",
+]);
 
 /** Predicates offered after a column/expression in WHERE / ON / HAVING / SET. */
 const CONDITION_OPS: Array<{
@@ -244,18 +259,21 @@ export function buildSqlSuggestions(input: {
   const beforeTokens = tokens.filter((token) => token.start < located.cursor);
   const completeTokens = beforeTokens.filter((token) => !(token.kind !== "symbol" && token.end >= located.cursor));
   const dotted = dottedTail(before);
-  const word = dotted ? dotted.word : trailingWord(before);
+  const rawWord = dotted ? dotted.word : trailingWord(before);
+  const ignored = snippetPlaceholder(rawWord, input.catalog);
+  const word = ignored ? "" : rawWord;
   const clause = clauseAt(completeTokens);
   const refs = referencedTables(tokens, input.catalog);
 
-  if (dotted) {
-    return unique(membersAfterDot(dotted.parts, clause, input.catalog, refs, word));
-  }
-  if (clause === "database") return unique(databases(input.catalog, word));
-  if (clause === "table") return unique(tableClause(input.catalog, word, completeTokens));
-  if (clause === "routine") return unique(routines(input.catalog, word));
-  if (clause === "column") return unique(columnClause(input.catalog, refs, input.functions, word, completeTokens));
-  return unique(statementClause(sqlSnippets(input.catalog.engine, input.snippets), input.functions, word));
+  let items: SqlSuggestion[];
+  if (dotted) items = membersAfterDot(dotted.parts, clause, input.catalog, refs, word);
+  else if (clause === "database") items = databases(input.catalog, word);
+  else if (clause === "table") items = tableClause(input.catalog, word, completeTokens);
+  else if (clause === "routine") items = routines(input.catalog, word);
+  else if (clause === "column") items = columnClause(input.catalog, refs, input.functions, word, completeTokens);
+  else items = statementClause(sqlSnippets(input.catalog.engine, input.snippets), input.functions, word);
+  if (ignored) items = items.map((item) => ({ ...item, filterText: rawWord }));
+  return visible(word, items);
 }
 
 function statementClause(snippets: SqlSnippet[], functions: string[], word: string): SqlSuggestion[] {
@@ -286,20 +304,18 @@ function columnClause(
 ): SqlSuggestion[] {
   const items: SqlSuggestion[] = [];
   const inPredicate = inPredicateClause(tokens);
-  const wantCompare = inPredicate && expectCompareOp(tokens, refs);
+  const wantCompare = inPredicate && expectCompareOp(tokens, refs, catalog);
   const wantLogic = inPredicate && expectLogicOp(tokens);
   if (wantCompare || wantLogic || (inPredicate && word)) {
     items.push(...conditionOps(word, wantCompare, wantLogic));
   }
-  if (!wantCompare) {
-    if (refs.length) items.push(...columnsOf(catalog, refs, word, "2"));
-    else items.push(...tablesOf(catalog, catalog.tables, word, false, "3"));
-    if (word) items.push(...functionsOf(functions, word, "4"));
-  } else if (word) {
-    // Still allow column names if the user keeps typing an identifier after one.
-    if (refs.length) items.push(...columnsOf(catalog, refs, word, "3"));
-    items.push(...functionsOf(functions, word, "4"));
+  const targets = refs.length ? refs : catalog.tables.map(asRef);
+  items.push(...columnsOf(catalog, targets, word, "2"));
+  if (!refs.length) {
+    items.push(...tablesOf(catalog, catalog.tables, word, false, "3"));
+    items.push(...databases(catalog, word).map((item) => ({ ...item, sort: `4${item.label}` })));
   }
+  if (word) items.push(...functionsOf(functions, word, "5"));
   return items;
 }
 
@@ -363,11 +379,12 @@ function inPredicateClause(tokens: Tok[]): boolean {
 }
 
 /** After a column / expression, offer LIKE / IS NULL / = / … */
-function expectCompareOp(tokens: Tok[], refs: TableRef[]): boolean {
+function expectCompareOp(tokens: Tok[], refs: TableRef[], catalog: SqlCatalog): boolean {
   const last = lastNonSymbol(tokens);
   if (!last) return false;
   if (last.text === ")") return true;
   if (last.kind !== "ident") return false;
+  if (snippetPlaceholder(last.text, catalog)) return false;
   // Bare table alias usually continues with ".column", not an operator.
   if (refs.some((ref) => ref.alias && same(ref.alias, last.text))) return false;
   return true;
@@ -594,13 +611,16 @@ function tablesOf(
   const items: SqlSuggestion[] = [];
   for (const table of tables) {
     const qualified = catalog.engine === "mysql" || !table.schema ? table.name : `${table.schema}.${table.name}`;
-    if (!starts(word, table.name)) continue;
+    const byName = starts(word, table.name);
+    const byQualified = starts(word, qualified);
+    const bySchema = qualified.toLowerCase() !== table.name.toLowerCase() && Boolean(table.schema) && !word.includes(".") && starts(word, table.schema);
+    if (!byName && !byQualified && !bySchema) continue;
     const label = bare || catalog.engine === "mysql" ? table.name : qualified;
     items.push({
       label,
       kind: table.kind === "view" ? "view" : "table",
       insertText: bare || catalog.engine === "mysql" ? plainIdent(catalog.engine, table.name) : qualify(catalog.engine, table.schema, table.name),
-      filterText: bare ? table.name : `${table.name} ${qualified}`,
+      filterText: bare ? table.name : bySchema || word.includes(".") ? qualified : `${table.name} ${qualified}`,
       detail: table.kind,
       sort: `${sort}${table.name}`,
     });
@@ -695,6 +715,8 @@ function referencedTables(tokens: Tok[], catalog: SqlCatalog): TableRef[] {
     const parts = remote ? qualified.parts.slice(1) : qualified.parts;
     const matched = source ? matchQualified(parts, source) : [];
     if (!matched.length) {
+      const name = parts[parts.length - 1] ?? "";
+      if (snippetPlaceholder(name, source ?? catalog)) continue;
       refs.push({
         schema: parts.length > 1 ? parts[parts.length - 2] : "",
         database,
@@ -1030,6 +1052,27 @@ function unquote(value: string): string {
     return value.slice(1, -1).replace(/``/g, "`").replace(/""/g, '"');
   }
   return value;
+}
+
+function snippetPlaceholder(word: string, catalog: SqlCatalog): boolean {
+  const key = word.toLowerCase();
+  if (!SNIPPET_PLACEHOLDERS.has(key)) return false;
+  if (catalog.databases.some((name) => same(name, word))) return false;
+  if (catalog.tables.some((table) => same(table.name, word) || same(table.schema, word))) return false;
+  if (catalog.columns.some((column) => same(column.name, word))) return false;
+  for (const nested of Object.values(catalog.catalogs ?? {})) {
+    if (!snippetPlaceholder(word, { ...nested, catalogs: undefined })) return false;
+  }
+  return true;
+}
+
+function visible(word: string, items: SqlSuggestion[]): SqlSuggestion[] {
+  return unique(items).map((item) => {
+    if (!word) return item;
+    const filter = item.filterText || item.label;
+    if (starts(word, filter) || starts(word, item.label)) return item;
+    return { ...item, filterText: `${word}${filter}` };
+  });
 }
 
 function starts(word: string, text: string): boolean {
