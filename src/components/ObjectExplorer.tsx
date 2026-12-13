@@ -29,6 +29,9 @@ import {
   ScriptIcon,
   SelectRowsIcon,
   ServerIcon,
+  SqlServerLogo,
+  PostgreSqlLogo,
+  MySqlLogo,
   TableIcon,
   ViewIcon,
 } from "./Icons";
@@ -841,7 +844,12 @@ function TreeRow(props: {
       }}
     >
       <span className="twist">{item.canExpand ? <i /> : null}</span>
-      {ICONS[item.icon]}
+      {item.kind.type === "server" ? (
+        item.kind.connection.engine === "mssql" ? <SqlServerLogo /> :
+        item.kind.connection.engine === "postgres" ? <PostgreSqlLogo /> :
+        item.kind.connection.engine === "mysql" ? <MySqlLogo /> :
+        <ServerIcon />
+      ) : ICONS[item.icon]}
       <span className="tree-label">{item.label}</span>
     </div>
   );
