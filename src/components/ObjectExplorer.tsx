@@ -108,6 +108,7 @@ export function ObjectExplorer({
   const [loading, setLoading] = useState<Set<string>>(new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const connectionsRef = useRef(connections);
   const expandedRef = useRef(expanded);
   const objectsRef = useRef(objects);
@@ -144,6 +145,11 @@ export function ObjectExplorer({
       window.removeEventListener("keydown", onKey);
     };
   }, []);
+
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+  }, [menu]);
 
   function toggle(id: string) {
     setExpanded((current) => {
@@ -556,15 +562,13 @@ export function ObjectExplorer({
         )}
       </div>
       {menu ? (
-        <div className="context-menu" role="menu" aria-label="Object actions" style={{ left: menu.x, top: menu.y }} onMouseDown={(event) => event.stopPropagation()}>
+        <div ref={menuRef} className="context-menu" role="menu" aria-label="Object actions" aria-orientation="vertical" style={{ left: menu.x, top: menu.y }} onMouseDown={(event) => event.stopPropagation()}>
           {menu.items.map((item) => (
             <button
               type="button"
               role="menuitem"
               key={item.label}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
+              onClick={() => {
                 setMenu(null);
                 item.action();
               }}
