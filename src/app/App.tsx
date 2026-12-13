@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { resultsToJson, resultsToXlsx } from "../features/results/export";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Editor, { type BeforeMount, type OnMount } from "@monaco-editor/react";
+import { storedTheme } from "../theme";
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   connectServer,
@@ -708,6 +709,26 @@ export default function App() {
         "editorCursor.foreground": "#000000",
       },
     });
+    monaco.editor.defineTheme("ssms-dark", {
+      base: "vs-dark",
+      inherit: true,
+      rules: [
+        { token: "keyword", foreground: "569CD6" },
+        { token: "string", foreground: "CE9178" },
+        { token: "comment", foreground: "6A9955" },
+        { token: "number", foreground: "B5CEA8" },
+      ],
+      colors: {
+        "editor.background": "#1E1E1E",
+        "editor.foreground": "#D4D4D4",
+        "editorLineNumber.foreground": "#858585",
+        "editor.selectionBackground": "#264F78",
+        "editorCursor.foreground": "#AEAFAD",
+        "editorLineHighlightBackground": "#2A2D2E",
+        "editorIndentGuide.background": "#404040",
+        "editorIndentGuide.activeBackground": "#707070",
+      },
+    });
   };
 
   const rowCount = activeTab?.resultSets.reduce((sum, set) => sum + set.rows.length, 0) ?? 0;
@@ -1109,7 +1130,7 @@ export default function App() {
                   <div key={tab.id} className={`editor-layer ${tab.id === activeTabId && !detailsActive ? "" : "hidden"}`}>
                     <Editor
                       language="sql"
-                      theme="ssms"
+                      theme={storedTheme() === "dark" ? "ssms-dark" : "ssms"}
                       value={tab.sql}
                       beforeMount={beforeMount}
                       onChange={(value) => patchTab(tab.id, { sql: value ?? "" })}
