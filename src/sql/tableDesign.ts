@@ -68,10 +68,10 @@ export function defaultPresets(engine: EngineKind, dataType: string): { label: s
     } else if (type === "uuid") presets.push({ label: "Random UUID", value: "gen_random_uuid()" });
     else if (type === "boolean") presets.push({ label: "False", value: "FALSE" }, { label: "True", value: "TRUE" });
   } else {
-    if (type === "date") presets.push({ label: "Current date", value: "(CURRENT_DATE)" });
-    else if (type === "time") presets.push({ label: "Current time", value: "(CURRENT_TIME)" });
+    if (type === "date") presets.push({ label: "Current date (MySQL 8.0.13+)", value: "(CURRENT_DATE)" });
+    else if (type === "time") presets.push({ label: "Current time (MySQL 8.0.13+)", value: "(CURRENT_TIME)" });
     else if (["datetime", "timestamp"].includes(type)) presets.push({ label: "Current date and time", value: "CURRENT_TIMESTAMP" });
-    else if (["tinyint", "boolean", "bool"].includes(type)) presets.push({ label: "False", value: "0" }, { label: "True", value: "1" });
+    else if (["boolean", "bool"].includes(type)) presets.push({ label: "False", value: "0" }, { label: "True", value: "1" });
   }
 
   if (INTEGER.has(type) || ["decimal", "numeric", "float", "real", "double", "double precision", "money", "smallmoney"].includes(type)) {
