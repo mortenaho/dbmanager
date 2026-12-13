@@ -1868,3 +1868,16 @@ kbd {
 .td-default-presets { display: flex; flex-direction: column; gap: 5px; }
 .td-default-presets button { height: auto; min-height: 28px; text-align: left; white-space: normal; }
 .td-default-presets code { display: block; font-size: 11px; color: var(--muted); }
+
+
+/* Default-value assistant in Table Designer */
+.td-default-editor { display: flex; flex-direction: column; align-items: stretch; width: 100%; min-width: 0; gap: 7px; padding: 5px 6px; }
+.td-default-editor > input { width: 100%; min-width: 0; height: 27px; border: 1px solid var(--border); padding: 0 7px; background: var(--panel); color: var(--text); }
+.td-default-assistant { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 8px; border: 1px solid var(--ssms-border, var(--border)); background: var(--ssms-chrome-raised, var(--panel)); }
+.td-default-assistant-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11px; }
+.td-default-assistant-heading span, .td-default-assistant p { color: var(--muted); font-size: 10px; }
+.td-default-assistant p { margin: 0; line-height: 1.4; }
+.td-default-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 5px; }
+.td-default-presets button { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; min-width: 0; min-height: 38px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 2px; background: var(--panel); color: var(--text); cursor: pointer; }
+.td-default-presets button:hover { border-color: var(--ssms-accent, var(--blue)); background: var(--ssms-accent-soft, var(--hover)); }
+.td-default-presets button code { max-width: 100%; overflow-wrap: anywhere; color: var(--muted); font-size: 10px; }
