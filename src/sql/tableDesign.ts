@@ -45,7 +45,9 @@ export function defaultPresets(engine: EngineKind, dataType: string): { label: s
   const presets: { label: string; value: string }[] = [];
 
   if (engine === "mssql") {
-    if (["date", "datetime", "datetime2", "smalldatetime"].includes(type)) {
+    if (type === "date") {
+      presets.push({ label: "Current date", value: "CONVERT(date, GETDATE())" });
+    } else if (["datetime", "datetime2", "smalldatetime"].includes(type)) {
       presets.push({ label: "Current date and time", value: "GETDATE()" });
       presets.push({ label: "UTC date and time", value: "GETUTCDATE()" });
       if (type === "datetime2") presets.push({ label: "High precision local time", value: "SYSDATETIME()" });
