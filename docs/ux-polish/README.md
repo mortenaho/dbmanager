@@ -32,3 +32,22 @@ This work continues on `feature/dbmanager-ux-polish`, based on `feature/ssms-ins
 - Quote and escape identifiers using the existing engine-specific SQL generation layer.
 - Hide or disable unsupported operations rather than showing actions that fail.
 - Preserve current object selection, connection context, and refresh behavior.
+
+## Implementation status (2026-12-13)
+
+### Implemented on this branch
+- Added a default-value suggestion assistant to the selected column properties.
+- Kept the expression input editable; applying a suggestion updates only the draft.
+- Added engine/type-aware suggestions for common date/time, boolean, numeric, text, and UUID/GUID types.
+- Improved Object Explorer right-click behavior: the target row becomes selected and the menu position is clamped to the visible window.
+- Added menu roles/labels for assistive technology.
+
+### Still required before calling this complete
+- Run `npm run build` and add focused tests for the default suggestion catalog.
+- Verify MySQL expression defaults against the minimum supported server version; MySQL expression defaults have version-specific restrictions.
+- Verify SQL Server `NEWSEQUENTIALID()` only in supported default-constraint contexts.
+- Implement full arrow-key navigation/focus management for context menus.
+- Review every node type and engine capability against live SQL Server, PostgreSQL, and MySQL connections.
+- Perform manual GUI regression testing and fix any issues found.
+
+No claim of a successful build or live database verification is made by this documentation update.
