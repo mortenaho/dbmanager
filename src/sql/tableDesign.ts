@@ -41,7 +41,7 @@ const DECIMAL = new Set(["decimal", "numeric"]);
 const INTEGER = new Set(["int", "integer", "bigint", "smallint", "tinyint"]);
 
 export function defaultPresets(engine: EngineKind, dataType: string): { label: string; value: string }[] {
-  const type = dataType.trim().toLowerCase().replace(/\\s+/g, " ");
+  const type = dataType.trim().toLowerCase().replace(/\s+/g, " ");
   const presets: { label: string; value: string }[] = [];
 
   if (engine === "mssql") {
