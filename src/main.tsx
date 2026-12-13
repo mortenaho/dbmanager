@@ -4,6 +4,7 @@ import "./monaco";
 import App from "./App";
 import "./ssms.css";
 import "./styles/ssms-polish.css";
+import "./styles/ssms-components.css";
 import { applyTheme, storedTheme } from "./theme";
 
 applyTheme(storedTheme());
