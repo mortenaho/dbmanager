@@ -7,6 +7,7 @@ import {
   columnCommentSql,
   decimalType,
   defaultIndexKind,
+  defaultPresets,
   engineTypes,
   formatColumnType,
   indexCatalogSql,
@@ -780,7 +781,37 @@ export function TableDesigner(props: {
               </select>
             </Property>
             <Property label="Default Value or Binding">
-              <input value={current.defaultValue} disabled={current.identity} onChange={(event) => update(current.key, { defaultValue: event.target.value })} />
+              <div className="td-default-editor">
+                <input
+                  value={current.defaultValue}
+                  disabled={current.identity}
+                  aria-label="Default Value or Binding"
+                  placeholder="Enter a SQL expression or choose a suggestion"
+                  onChange={(event) => update(current.key, { defaultValue: event.target.value })}
+                />
+                {!current.identity && defaultPresets(props.engine, current.dataType).length > 0 ? (
+                  <div className="td-default-assistant" aria-label="Default value suggestions">
+                    <div className="td-default-assistant-heading">
+                      <strong>Suggested defaults</strong>
+                      <span>{props.engine === "mssql" ? "SQL Server" : props.engine === "postgres" ? "PostgreSQL" : "MySQL"} · {current.dataType}</span>
+                    </div>
+                    <div className="td-default-presets">
+                      {defaultPresets(props.engine, current.dataType).map((preset) => (
+                        <button
+                          type="button"
+                          key={preset.value}
+                          title={`Apply ${preset.value}`}
+                          onClick={() => update(current.key, { defaultValue: preset.value })}
+                        >
+                          <span>{preset.label}</span>
+                          <code>{preset.value}</code>
+                        </button>
+                      ))}
+                    </div>
+                    <p>Suggestions are inserted into the draft only. The table changes when you save.</p>
+                  </div>
+                ) : null}
+              </div>
             </Property>
             <Property label="Comment">
               <textarea
