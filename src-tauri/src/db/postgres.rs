@@ -239,7 +239,8 @@ pub async fn script_table(
             "SELECT a.attname,
                     pg_catalog.format_type(a.atttypid, a.atttypmod),
                     a.attnotnull,
-                    pg_get_expr(d.adbin, d.adrelid)
+                    pg_get_expr(d.adbin, d.adrelid),
+                    a.attidentity
              FROM pg_class c
              JOIN pg_namespace n ON n.oid = c.relnamespace
              JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -257,6 +258,7 @@ pub async fn script_table(
     for row in &rows {
         let not_null: bool = row.try_get(2).unwrap_or(false);
         let default_sql: Option<String> = row.try_get(3).unwrap_or(None);
+        let identity_mode: String = row.try_get(4).unwrap_or_default();
         columns.push(super::script::ScriptColumn {
             name: row.try_get::<_, String>(0).map_err(|e| e.to_string())?,
             data_type: row
@@ -264,7 +266,7 @@ pub async fn script_table(
                 .unwrap_or_else(|_| "text".into()),
             nullable: !not_null,
             default_sql,
-            identity: false,
+            identity: !identity_mode.is_empty(),
         });
     }
     let keys = client
