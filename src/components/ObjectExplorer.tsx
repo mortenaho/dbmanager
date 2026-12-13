@@ -252,7 +252,10 @@ export function ObjectExplorer({
   function openMenu(event: MouseEvent, items: MenuState["items"]) {
     event.preventDefault();
     event.stopPropagation();
-    setMenu({ x: event.clientX, y: event.clientY, items });
+    // Keep the menu inside the visible application window (including high-DPI Tauri windows).
+    const x = Math.max(6, Math.min(event.clientX, window.innerWidth - 286));
+    const y = Math.max(6, Math.min(event.clientY, window.innerHeight - Math.min(420, items.length * 30 + 8)));
+    setMenu({ x, y, items });
   }
 
   const needle = filter.trim().toLowerCase();
@@ -352,6 +355,7 @@ export function ObjectExplorer({
   }
 
   function onRowMenu(event: MouseEvent, item: TreeItem) {
+    setSelected(item.id);
     if (item.kind.type === "schemas" || item.kind.type === "schema") {
       const { connection, database } = item.kind;
       const schema = item.kind.type === "schema" ? item.kind.schema : undefined;
@@ -552,10 +556,11 @@ export function ObjectExplorer({
         )}
       </div>
       {menu ? (
-        <div className="context-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(event) => event.stopPropagation()}>
+        <div className="context-menu" role="menu" aria-label="Object actions" style={{ left: menu.x, top: menu.y }} onMouseDown={(event) => event.stopPropagation()}>
           {menu.items.map((item) => (
             <button
               type="button"
+              role="menuitem"
               key={item.label}
               onMouseDown={(event) => {
                 event.preventDefault();
