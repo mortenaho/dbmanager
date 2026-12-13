@@ -682,23 +682,21 @@ export function TableDesigner(props: {
             }}
           >
             {currentRelation ? (
-              <>
-                <Property label="Name">
+              <div className="td-relation-editor">
+                <div className="td-relation-intro">
+                  <strong>Foreign key relationship</strong>
+                  <span>Connect columns in this table to matching columns in another table. Column pairs are matched by their order.</span>
+                </div>
+                <Property label="Constraint Name">
                   <input value={currentRelation.name} aria-label="Relation name" onChange={(event) => patchRelation(currentRelation.key, { name: event.target.value })} />
                 </Property>
-                <Property label="Columns">
-                  <ColumnPicker
-                    columns={namedColumns}
-                    selected={currentRelation.columns}
-                    onChange={(columns) => patchRelation(currentRelation.key, { columns })}
-                  />
-                </Property>
-                <Property label="Referenced Table">
+                <section className="td-relation-target">
+                  <div className="td-relation-section-title">Referenced table</div>
                   <select
                     value={tableValue(currentRelation.refSchema, currentRelation.refTable)}
                     aria-label="Referenced table"
                     onChange={(event) => {
-                      const [refSchema, refTable] = event.target.value.split("\0");
+                      const [refSchema, refTable] = event.target.value.split("\\0");
                       patchRelation(currentRelation.key, { refSchema: refSchema ?? "", refTable: refTable ?? "", refColumns: [] });
                     }}
                   >
@@ -709,33 +707,55 @@ export function TableDesigner(props: {
                       </option>
                     ))}
                   </select>
-                </Property>
-                <Property label="Referenced Columns">
-                  <ColumnPicker
-                    columns={refColumns}
-                    selected={currentRelation.refColumns}
-                    onChange={(columns) => patchRelation(currentRelation.key, { refColumns: columns })}
-                  />
-                </Property>
-                <Property label="On Delete">
-                  <select value={currentRelation.onDelete} onChange={(event) => patchRelation(currentRelation.key, { onDelete: event.target.value })}>
-                    {actionOptions(props.engine, currentRelation.onDelete).map((action) => (
-                      <option key={action} value={action}>
-                        {action}
-                      </option>
-                    ))}
-                  </select>
-                </Property>
-                <Property label="On Update">
-                  <select value={currentRelation.onUpdate} onChange={(event) => patchRelation(currentRelation.key, { onUpdate: event.target.value })}>
-                    {actionOptions(props.engine, currentRelation.onUpdate).map((action) => (
-                      <option key={action} value={action}>
-                        {action}
-                      </option>
-                    ))}
-                  </select>
-                </Property>
-              </>
+                </section>
+                <div className="td-relation-mapping">
+                  <section className="td-relation-map-side">
+                    <div className="td-relation-section-title">Local columns</div>
+                    <span className="td-relation-caption">Columns in {props.name || tableName || "this table"}</span>
+                    <ColumnPicker
+                      columns={namedColumns}
+                      selected={currentRelation.columns}
+                      onChange={(columns) => patchRelation(currentRelation.key, { columns })}
+                    />
+                  </section>
+                  <div className="td-relation-map-arrow" aria-hidden="true">→</div>
+                  <section className="td-relation-map-side">
+                    <div className="td-relation-section-title">Referenced columns</div>
+                    <span className="td-relation-caption">{currentRelation.refTable || "Select a referenced table first"}</span>
+                    <ColumnPicker
+                      columns={refColumns}
+                      selected={currentRelation.refColumns}
+                      onChange={(columns) => patchRelation(currentRelation.key, { refColumns: columns })}
+                    />
+                  </section>
+                </div>
+                <div className="td-relation-pairs" aria-live="polite">
+                  {currentRelation.columns.length === 0 && currentRelation.refColumns.length === 0 ? (
+                    <span>Select one or more columns on both sides to define the mapping.</span>
+                  ) : currentRelation.columns.length !== currentRelation.refColumns.length ? (
+                    <span className="td-relation-warning">Select the same number of columns on both sides. Pair order determines the mapping.</span>
+                  ) : currentRelation.columns.map((column, index) => (
+                    <div className="td-relation-pair" key={`${column}-${currentRelation.refColumns[index]}-${index}`}>
+                      <code>{column}</code><span>→</span><code>{currentRelation.refColumns[index]}</code>
+                    </div>
+                  ))}
+                </div>
+                <section className="td-relation-actions">
+                  <div className="td-relation-section-title">Referential actions</div>
+                  <div className="td-relation-action-grid">
+                    <Property label="On Delete">
+                      <select value={currentRelation.onDelete} onChange={(event) => patchRelation(currentRelation.key, { onDelete: event.target.value })}>
+                        {actionOptions(props.engine, currentRelation.onDelete).map((action) => <option key={action} value={action}>{action}</option>)}
+                      </select>
+                    </Property>
+                    <Property label="On Update">
+                      <select value={currentRelation.onUpdate} onChange={(event) => patchRelation(currentRelation.key, { onUpdate: event.target.value })}>
+                        {actionOptions(props.engine, currentRelation.onUpdate).map((action) => <option key={action} value={action}>{action}</option>)}
+                      </select>
+                    </Property>
+                  </div>
+                </section>
+              </div>
             ) : null}
           </DesignList>
         ) : null}
