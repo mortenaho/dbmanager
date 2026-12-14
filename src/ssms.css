@@ -1868,3 +1868,40 @@ kbd {
 .td-default-presets { display: flex; flex-direction: column; gap: 5px; }
 .td-default-presets button { height: auto; min-height: 28px; text-align: left; white-space: normal; }
 .td-default-presets code { display: block; font-size: 11px; color: var(--muted); }
+
+
+/* Default-value assistant in Table Designer */
+.td-default-editor { display: flex; flex-direction: column; align-items: stretch; width: 100%; min-width: 0; gap: 7px; padding: 5px 6px; }
+.td-default-editor > input { width: 100%; min-width: 0; height: 27px; border: 1px solid var(--border); padding: 0 7px; background: var(--panel); color: var(--text); }
+.td-default-assistant { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 8px; border: 1px solid var(--ssms-border, var(--border)); background: var(--ssms-chrome-raised, var(--panel)); }
+.td-default-assistant-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11px; }
+.td-default-assistant-heading span, .td-default-assistant p { color: var(--muted); font-size: 10px; }
+.td-default-assistant p { margin: 0; line-height: 1.4; }
+.td-default-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 5px; }
+.td-default-presets button { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; min-width: 0; min-height: 38px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 2px; background: var(--panel); color: var(--text); cursor: pointer; }
+.td-default-presets button:hover { border-color: var(--ssms-accent, var(--blue)); background: var(--ssms-accent-soft, var(--hover)); }
+.td-default-presets button code { max-width: 100%; overflow-wrap: anywhere; color: var(--muted); font-size: 10px; }
+
+
+/* Foreign-key relationship editor */
+.td-relation-editor { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.td-relation-intro { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); background: var(--cf7f7f7); }
+.td-relation-intro strong, .td-relation-section-title { font-size: 12px; font-weight: 650; }
+.td-relation-intro span, .td-relation-caption { color: var(--muted); font-size: 11px; line-height: 1.45; }
+.td-relation-target, .td-relation-map-side, .td-relation-actions { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.td-relation-target select { width: 100%; }
+.td-relation-mapping { display: grid; grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr); align-items: start; gap: 8px; }
+.td-relation-map-side { padding: 10px; border: 1px solid var(--border); background: var(--cf7f7f7); }
+.td-relation-map-arrow { display: grid; place-items: center; align-self: center; color: var(--muted); font-size: 18px; }
+.td-relation-pairs { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid var(--border); min-height: 34px; }
+.td-relation-pairs > span { color: var(--muted); font-size: 11px; }
+.td-relation-pairs .td-relation-warning { color: var(--warning, #b7791f); }
+.td-relation-pair { display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr); align-items: center; gap: 8px; }
+.td-relation-pair code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 6px; background: var(--cf7f7f7); }
+.td-relation-pair > span { text-align: center; color: var(--muted); }
+.td-relation-action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 720px) {
+  .td-relation-mapping { grid-template-columns: minmax(0, 1fr); }
+  .td-relation-map-arrow { transform: rotate(90deg); }
+  .td-relation-action-grid { grid-template-columns: minmax(0, 1fr); }
+}

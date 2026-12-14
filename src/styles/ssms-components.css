@@ -1,0 +1,563 @@
+/*
+ * DB Manager — SSMS workspace and feature-surface refinement.
+ * Presentation-only stylesheet. Existing React state, handlers and IPC remain unchanged.
+ */
+
+:root {
+  --ssms-accent: #0078d4;
+  --ssms-accent-soft: #e5f1fb;
+  --ssms-chrome: #f0f0f0;
+  --ssms-chrome-raised: #f7f7f7;
+  --ssms-border: #c8c8c8;
+  --ssms-border-soft: #dedede;
+  --ssms-grid-hover: #f2f8fd;
+  --ssms-shadow: 0 2px 8px rgba(0, 0, 0, .12);
+}
+
+:root[data-theme="dark"] {
+  --ssms-accent: #3794ff;
+  --ssms-accent-soft: #263d52;
+  --ssms-chrome: #2d2d30;
+  --ssms-chrome-raised: #333337;
+  --ssms-border: #45454a;
+  --ssms-border-soft: #39393e;
+  --ssms-grid-hover: #293744;
+  --ssms-shadow: 0 4px 14px rgba(0, 0, 0, .32);
+}
+
+/* Shared desktop surfaces */
+.dialog,
+.context-menu,
+.menu-pop,
+.dbml-suggest,
+.td-type-options {
+  box-shadow: var(--ssms-shadow);
+}
+
+.dialog {
+  border: 1px solid var(--ssms-border);
+  border-radius: 2px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.dialog-title {
+  min-height: 32px;
+  padding: 0 12px;
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+  color: var(--text);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.dialog-body {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.dialog-actions {
+  min-height: 42px;
+  padding: 7px 10px;
+  gap: 7px;
+  background: var(--ssms-chrome);
+  border-top: 1px solid var(--ssms-border);
+}
+
+.dialog-actions button,
+.dialog button.default {
+  min-height: 27px;
+  padding-inline: 12px;
+  border: 1px solid var(--ssms-border);
+  border-radius: 2px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.dialog-actions button:hover:not(:disabled) {
+  border-color: var(--ssms-accent);
+  background: var(--ssms-accent-soft);
+}
+
+.dialog-actions button.default,
+.dialog button.default {
+  border-color: var(--ssms-accent);
+  background: var(--ssms-accent);
+  color: #fff;
+}
+
+.dialog-actions button.default:hover:not(:disabled),
+.dialog button.default:hover:not(:disabled) {
+  filter: brightness(.96);
+  background: var(--ssms-accent);
+  color: #fff;
+}
+
+.field {
+  gap: 5px;
+}
+
+.field input,
+.field select,
+.dialog input:not([type="checkbox"]):not([type="radio"]),
+.dialog select,
+.dialog textarea {
+  min-height: 27px;
+  border: 1px solid var(--ssms-border);
+  border-radius: 1px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.field input:focus,
+.field select:focus,
+.dialog input:focus,
+.dialog select:focus,
+.dialog textarea:focus {
+  outline: 1px solid var(--ssms-accent);
+  outline-offset: -1px;
+  border-color: var(--ssms-accent);
+}
+
+.section-label {
+  min-height: 25px;
+  padding: 5px 8px;
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.dialog-error,
+.history-error {
+  border-top: 1px solid color-mix(in srgb, var(--error) 35%, transparent);
+  background: color-mix(in srgb, var(--error) 8%, var(--panel));
+}
+
+/* Object Explorer and its context menus */
+.explorer-caption {
+  background: var(--ssms-chrome-raised);
+  color: var(--text);
+  border-bottom: 1px solid var(--ssms-border);
+  font-weight: 600;
+}
+
+.explorer-tools button,
+.explorer-caption .icon-btn {
+  color: var(--muted);
+}
+
+.explorer-tools button:hover,
+.explorer-caption .icon-btn:hover {
+  background: var(--ssms-accent-soft);
+  color: var(--text);
+}
+
+.explorer-filter {
+  margin: 6px;
+  height: 25px;
+  border: 1px solid var(--ssms-border);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.tree {
+  background: var(--panel);
+}
+
+.tree-row {
+  height: 21px;
+  font-size: 12px;
+}
+
+.tree-row:hover {
+  background: var(--ssms-grid-hover);
+}
+
+.tree-row.selected {
+  background: var(--selection);
+  outline: 1px solid color-mix(in srgb, var(--ssms-accent) 42%, transparent);
+  outline-offset: -1px;
+}
+
+.tree-row .twist i {
+  border-color: var(--muted);
+  background: var(--panel);
+}
+
+.tree-row .twist i::before,
+.tree-row .twist i::after {
+  background: var(--text);
+}
+
+.context-menu {
+  border: 1px solid var(--ssms-border);
+  border-radius: 2px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 3px 0;
+}
+
+.context-menu button {
+  min-height: 25px;
+  padding: 3px 12px;
+  color: var(--text);
+}
+
+.context-menu button:hover:not(:disabled) {
+  background: var(--ssms-accent-soft);
+}
+
+.context-menu .menu-sep {
+  background: var(--ssms-border-soft);
+}
+
+/* Object Explorer Details */
+.details {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.details-path {
+  min-height: 27px;
+  padding: 5px 9px;
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+  color: var(--muted);
+}
+
+.details-grid {
+  background: var(--panel);
+}
+
+.details-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+  font-weight: 600;
+}
+
+.details-cell {
+  min-height: 25px;
+  border-bottom: 1px solid var(--ssms-border-soft);
+}
+
+.details-cell.head {
+  background: var(--ssms-chrome);
+  border-right: 1px solid var(--ssms-border-soft);
+}
+
+.details-sort:hover,
+.details-cell:hover {
+  background: var(--ssms-grid-hover);
+}
+
+.details-foot {
+  min-height: 23px;
+  padding: 4px 8px;
+  background: var(--ssms-chrome);
+  border-top: 1px solid var(--ssms-border);
+  color: var(--muted);
+}
+
+/* Query results and messages */
+.results {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.result-tabs {
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+}
+
+.result-tabs button {
+  border-radius: 0;
+  color: var(--text);
+}
+
+.result-tabs button.active {
+  background: var(--panel);
+  border-color: var(--ssms-border);
+  border-top: 2px solid var(--ssms-accent);
+}
+
+.result-tabs button.export {
+  border: 1px solid var(--ssms-border);
+  background: var(--panel);
+  border-radius: 2px;
+}
+
+.result-body,
+.grid-block,
+.grid-body {
+  background: var(--panel);
+}
+
+.grid-caption,
+.grid-head,
+.grid-row.head,
+.grid-gutter {
+  background: var(--ssms-chrome);
+  color: var(--text);
+}
+
+.grid-head {
+  border-bottom: 1px solid var(--ssms-border);
+}
+
+.grid-row {
+  border-bottom: 1px solid var(--ssms-border-soft);
+}
+
+.grid-row:not(.head):hover {
+  background: var(--ssms-grid-hover);
+}
+
+.grid-cell,
+.grid-gutter {
+  border-right: 1px solid var(--ssms-border-soft);
+}
+
+.messages {
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.empty-results {
+  color: var(--muted);
+}
+
+/* History window */
+.history-body {
+  background: var(--panel);
+}
+
+.history-toolbar {
+  min-height: 34px;
+  padding: 5px 8px;
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+}
+
+.history-list,
+.history-detail,
+.history-results {
+  background: var(--panel);
+}
+
+.history-table {
+  border-collapse: collapse;
+  color: var(--text);
+}
+
+.history-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 27px;
+  padding: 0 8px;
+  text-align: left;
+  background: var(--ssms-chrome);
+  border: 1px solid var(--ssms-border);
+  font-weight: 600;
+}
+
+.history-table tbody td {
+  height: 25px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--ssms-border-soft);
+}
+
+.history-table tbody tr:hover {
+  background: var(--ssms-grid-hover);
+}
+
+.history-table tbody tr.selected {
+  background: var(--selection);
+}
+
+.history-sql {
+  border: 1px solid var(--ssms-border-soft);
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--mono);
+}
+
+/* Table Designer */
+.dialog.designer {
+  border-radius: 2px;
+}
+
+.designer-fields {
+  padding: 8px;
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+}
+
+.designer-grid {
+  border: 1px solid var(--ssms-border);
+  background: var(--panel);
+}
+
+.designer-head {
+  min-height: 28px;
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+  font-weight: 600;
+}
+
+.designer-line {
+  min-height: 28px;
+  border-bottom: 1px solid var(--ssms-border-soft);
+}
+
+.designer-line:hover {
+  background: var(--ssms-grid-hover);
+}
+
+.designer-line input,
+.designer-line select {
+  min-height: 26px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+}
+
+.designer-line input:focus,
+.designer-line select:focus {
+  outline: 1px solid var(--ssms-accent);
+  background: var(--panel);
+}
+
+.designer-db {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* Diagram Designer */
+.diagram-designer {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.diagram-bar {
+  min-height: 32px;
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+}
+
+.diagram-tool {
+  border: 1px solid transparent;
+  border-radius: 2px;
+  color: var(--text);
+}
+
+.diagram-tool:hover:not(:disabled) {
+  border-color: var(--ssms-border);
+  background: var(--ssms-accent-soft);
+}
+
+.diagram-tool.diagram-go,
+.diagram-go {
+  background: var(--ssms-accent);
+  border-color: var(--ssms-accent);
+  color: #fff;
+}
+
+.diagram-canvas,
+.diagram-stage {
+  background-color: var(--bg);
+}
+
+.diagram-card {
+  border: 1px solid var(--ssms-border);
+  border-radius: 2px;
+  background: var(--panel);
+  box-shadow: var(--ssms-shadow);
+  color: var(--text);
+}
+
+.diagram-card header {
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+  color: var(--text);
+}
+
+.diagram-col {
+  border-top-color: var(--ssms-border-soft);
+}
+
+.diagram-col:hover {
+  background: var(--ssms-grid-hover);
+}
+
+/* Settings, connect, help and small dialogs */
+.saved-row,
+.shortcut-row {
+  border-bottom: 1px solid var(--ssms-border-soft);
+}
+
+.saved-row:hover,
+.shortcut-row:hover {
+  background: var(--ssms-grid-hover);
+}
+
+.help-section {
+  border: 1px solid var(--ssms-border);
+  background: var(--panel);
+}
+
+.help-section h3 {
+  background: var(--ssms-chrome);
+  border-bottom: 1px solid var(--ssms-border);
+}
+
+.shortcut-keys kbd {
+  border: 1px solid var(--ssms-border);
+  border-radius: 2px;
+  background: var(--ssms-chrome);
+  color: var(--text);
+}
+
+.settings-hint {
+  color: var(--muted);
+}
+
+/* Responsive fallback: keep controls reachable without changing their behavior. */
+@media (max-width: 760px) {
+  .dialog {
+    max-width: calc(100vw - 24px);
+  }
+
+  .history-table {
+    min-width: 680px;
+  }
+
+  .history-list {
+    overflow: auto;
+  }
+
+  .designer-grid {
+    overflow-x: auto;
+  }
+
+  .designer-head,
+  .designer-line {
+    min-width: 650px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}

@@ -41,33 +41,46 @@ const DECIMAL = new Set(["decimal", "numeric"]);
 const INTEGER = new Set(["int", "integer", "bigint", "smallint", "tinyint"]);
 
 export function defaultPresets(engine: EngineKind, dataType: string): { label: string; value: string }[] {
-  const type = dataType.toLowerCase();
-  if (["date", "datetime", "datetime2", "smalldatetime", "timestamp", "timestamptz", "timestamp with time zone", "timestamp without time zone", "datetimeoffset", "time"].includes(type)) {
-    if (engine === "mssql") {
-      if (type === "datetimeoffset") return [{ label: "Current date and offset", value: "SYSDATETIMEOFFSET()" }];
-      return [
-        { label: "Current date / time", value: "GETDATE()" },
-        { label: "UTC date / time", value: "GETUTCDATE()" },
-        ...(type === "datetime2" ? [{ label: "High precision date / time", value: "SYSDATETIME()" }] : []),
-      ];
+  const type = dataType.trim().toLowerCase().replace(/\s+/g, " ");
+  const presets: { label: string; value: string }[] = [];
+
+  if (engine === "mssql") {
+    if (type === "date") {
+      presets.push({ label: "Current date", value: "CONVERT(date, GETDATE())" });
+    } else if (["datetime", "datetime2", "smalldatetime"].includes(type)) {
+      presets.push({ label: "Current date and time", value: "GETDATE()" });
+      presets.push({ label: "UTC date and time", value: "GETUTCDATE()" });
+      if (type === "datetime2") presets.push({ label: "High precision local time", value: "SYSDATETIME()" });
+    } else if (type === "datetimeoffset") {
+      presets.push({ label: "Current date with offset", value: "SYSDATETIMEOFFSET()" });
+    } else if (type === "time") {
+      presets.push({ label: "Current time", value: "CONVERT(time, GETDATE())" });
+    } else if (type === "uniqueidentifier") {
+      presets.push({ label: "Random GUID", value: "NEWID()" });
+      presets.push({ label: "Sequential GUID (insert only)", value: "NEWSEQUENTIALID()" });
+    } else if (type === "bit") {
+      presets.push({ label: "False", value: "0" }, { label: "True", value: "1" });
     }
-    const value = type === "date" ? "CURRENT_DATE" : type === "time" ? "CURRENT_TIME" : "CURRENT_TIMESTAMP";
-    return [{ label: "Current date / time", value: engine === "mysql" && value !== "CURRENT_TIMESTAMP" ? `(${value})` : value }];
+  } else if (engine === "postgres") {
+    if (type === "date") presets.push({ label: "Current date", value: "CURRENT_DATE" });
+    else if (type === "time" || type === "time without time zone") presets.push({ label: "Current time", value: "CURRENT_TIME" });
+    else if (type.startsWith("timestamp")) {
+      presets.push({ label: "Current date and time", value: "CURRENT_TIMESTAMP" });
+      presets.push({ label: "Current transaction time", value: "now()" });
+    } else if (type === "uuid") presets.push({ label: "Random UUID", value: "gen_random_uuid()" });
+    else if (type === "boolean") presets.push({ label: "False", value: "FALSE" }, { label: "True", value: "TRUE" });
+  } else {
+    if (type === "date") presets.push({ label: "Current date (MySQL 8.0.13+)", value: "(CURRENT_DATE)" });
+    else if (type === "time") presets.push({ label: "Current time (MySQL 8.0.13+)", value: "(CURRENT_TIME)" });
+    else if (["datetime", "timestamp"].includes(type)) presets.push({ label: "Current date and time", value: "CURRENT_TIMESTAMP" });
+    else if (["boolean", "bool"].includes(type)) presets.push({ label: "False", value: "0" }, { label: "True", value: "1" });
   }
-  if (type === "uniqueidentifier" && engine === "mssql") return [
-    { label: "Random GUID", value: "NEWID()" },
-    { label: "Sequential GUID", value: "NEWSEQUENTIALID()" },
-  ];
-  if (type === "uuid" && engine === "postgres") return [{ label: "Random UUID", value: "gen_random_uuid()" }];
-  if (type === "bit" || type === "boolean") return [
-    { label: "False", value: type === "boolean" ? "FALSE" : "0" },
-    { label: "True", value: type === "boolean" ? "TRUE" : "1" },
-  ];
-  if (INTEGER.has(type) || ["decimal", "numeric", "float", "real", "double", "double precision", "money", "smallmoney"].includes(type)) return [
-    { label: "Zero", value: "0" }, { label: "One", value: "1" },
-  ];
-  if (SIZED.has(type) || ["text", "citext"].includes(type)) return [{ label: "Empty string", value: "''" }];
-  return [];
+
+  if (INTEGER.has(type) || ["decimal", "numeric", "float", "real", "double", "double precision", "money", "smallmoney"].includes(type)) {
+    presets.push({ label: "Zero", value: "0" }, { label: "One", value: "1" });
+  }
+  if (SIZED.has(type) || ["text", "citext"].includes(type)) presets.push({ label: "Empty string", value: "''" });
+  return presets;
 }
 
 export function engineTypes(engine: EngineKind): string[] {
