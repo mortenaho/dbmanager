@@ -475,6 +475,12 @@ pub async fn list_columns(
                         WHERE i.indrelid = a.attrelid
                           AND i.indisprimary
                           AND a.attnum = ANY (i.indkey)
+                    ),
+                    EXISTS (
+                        SELECT 1 FROM pg_constraint fk
+                        WHERE fk.conrelid = a.attrelid
+                          AND fk.contype = 'f'
+                          AND a.attnum = ANY (fk.conkey)
                     )
              FROM pg_attribute a
              JOIN pg_class c ON c.oid = a.attrelid
@@ -496,6 +502,7 @@ pub async fn list_columns(
                 data_type: row.try_get(1).map_err(|e| e.to_string())?,
                 nullable: row.try_get(2).map_err(|e| e.to_string())?,
                 primary_key: row.try_get(3).map_err(|e| e.to_string())?,
+                foreign_key: row.try_get(4).map_err(|e| e.to_string())?,
             })
         })
         .collect()
