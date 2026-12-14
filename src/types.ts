@@ -61,6 +61,7 @@ export type ColumnInfo = {
   dataType: string;
   nullable: boolean;
   primaryKey: boolean;
+  foreignKey: boolean;
 };
 
 export type ResultSet = {
