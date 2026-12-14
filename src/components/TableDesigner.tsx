@@ -30,7 +30,7 @@ import {
 } from "../sql/tableDesign";
 import { hasPrimaryMod, isLetterKey } from "../keyboard";
 import { errorText, type DbObject, type EngineKind } from "../types";
-import { DeleteColumnIcon, DeleteIcon, InsertColumnIcon, InsertIcon, LinkIcon, SaveIcon, TableIcon, UniqueIcon } from "./Icons";
+import { DeleteColumnIcon, DeleteIcon, ForeignKeyIcon, InsertColumnIcon, InsertIcon, LinkIcon, PrimaryKeyIcon, SaveIcon, TableIcon, UniqueIcon } from "./Icons";
 
 type Row = ColumnDraft & { key: string };
 type IndexRow = IndexDraft & { key: string };
@@ -549,7 +549,7 @@ export function TableDesigner(props: {
                       event.dataTransfer.setData("text/plain", row.key);
                     }}
                     onDragEnd={() => { dragging.current = null; setDropTarget(null); }}>
-                    {row.primaryKey ? <KeyIcon /> : <span aria-hidden="true">{row.key === current?.key ? "▸" : "⋮"}</span>}
+                    {row.primaryKey ? <PrimaryKeyIcon size={14} /> : relations.some((relation) => relation.columns.some((column) => column.toLowerCase() === row.name.trim().toLowerCase())) ? <ForeignKeyIcon size={14} /> : <span aria-hidden="true">{row.key === current?.key ? "▸" : "⋮"}</span> }
                   </button>
                 </td>
                 <td>
