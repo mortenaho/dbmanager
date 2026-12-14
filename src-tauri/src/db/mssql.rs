@@ -295,6 +295,10 @@ pub async fn list_columns(
                     WHERE i.is_primary_key = 1
                       AND ic.object_id = c.object_id
                       AND ic.column_id = c.column_id
+                ) THEN 1 ELSE 0 END,
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM {db}.sys.foreign_key_columns fkc
+                    WHERE fkc.parent_object_id = c.object_id AND fkc.parent_column_id = c.column_id
                 ) THEN 1 ELSE 0 END
          FROM {db}.sys.columns c
          INNER JOIN {db}.sys.types ty ON c.user_type_id = ty.user_type_id
@@ -314,11 +318,13 @@ pub async fn list_columns(
             let scale = row.try_get::<i32, _>(4).ok().flatten().unwrap_or(0);
             let nullable = row.try_get::<i32, _>(5).ok().flatten().unwrap_or(1) == 1;
             let primary_key = row.try_get::<i32, _>(6).ok().flatten().unwrap_or(0) == 1;
+            let foreign_key = row.try_get::<i32, _>(7).ok().flatten().unwrap_or(0) == 1;
             ColumnInfo {
                 name: cell(row, 0).unwrap_or_default(),
                 data_type: format_type(&type_name, max_length, precision, scale),
                 nullable,
                 primary_key,
+                foreign_key,
             }
         })
         .collect())
