@@ -116,6 +116,7 @@ pub struct ColumnInfo {
     pub data_type: String,
     pub nullable: bool,
     pub primary_key: bool,
+    pub foreign_key: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

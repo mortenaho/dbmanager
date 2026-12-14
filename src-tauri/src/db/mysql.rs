@@ -456,10 +456,15 @@ pub async fn list_columns(
 ) -> Result<Vec<ColumnInfo>, String> {
     let rows: Vec<mysql_async::Row> = conn
         .exec(
-            "SELECT column_name, column_type, is_nullable, column_key
-             FROM information_schema.columns
-             WHERE table_schema = ? AND table_name = ?
-             ORDER BY ordinal_position",
+            "SELECT c.column_name, c.column_type, c.is_nullable, c.column_key,
+                    EXISTS (
+                        SELECT 1 FROM information_schema.key_column_usage k
+                        WHERE k.table_schema = c.table_schema AND k.table_name = c.table_name
+                          AND k.column_name = c.column_name AND k.referenced_table_name IS NOT NULL
+                    )
+             FROM information_schema.columns c
+             WHERE c.table_schema = ? AND c.table_name = ?
+             ORDER BY c.ordinal_position",
             (database, table),
         )
         .await
@@ -475,6 +480,8 @@ pub async fn list_columns(
                 data_type: cell(row, 1).unwrap_or_default(),
                 nullable,
                 primary_key: key == "PRI",
+                foreign_key: cell(row, 4).unwrap_or_default() == "1"
+                    || cell(row, 4).unwrap_or_default().eq_ignore_ascii_case("true"),
             }
         })
         .collect())

@@ -17,7 +17,9 @@ import {
   DesignIcon,
   DisconnectIcon,
   FolderIcon,
+  ForeignKeyIcon,
   FunctionIcon,
+  PrimaryKeyIcon,
   InsertIcon,
   NewQueryIcon,
   NewTableIcon,
@@ -604,7 +606,7 @@ function clampTreeStart(rowCount: number, index: number, viewport: number): numb
   return Math.min(Math.max(0, index), maxStart);
 }
 
-type IconName = "server" | "database" | "folder" | "table" | "view" | "procedure" | "function" | "column" | "none";
+type IconName = "server" | "database" | "folder" | "table" | "view" | "procedure" | "function" | "column" | "primaryKey" | "foreignKey" | "none";
 
 const ICONS: Record<IconName, ReactNode> = {
   server: <ServerIcon />,
@@ -615,6 +617,8 @@ const ICONS: Record<IconName, ReactNode> = {
   procedure: <ProcedureIcon />,
   function: <FunctionIcon />,
   column: <ColumnIcon />,
+  primaryKey: <PrimaryKeyIcon size={14} />,
+  foreignKey: <ForeignKeyIcon size={14} />,
   none: null,
 };
 
@@ -631,7 +635,7 @@ type NodeKind =
   | { type: "object"; connection: Connection; database: string; object: DbObject; folder: ObjectFolder }
   | { type: "schemas"; connection: Connection; database: string }
   | { type: "schema"; connection: Connection; database: string; schema: SchemaInfo }
-  | { type: "column" }
+  | { type: "column"; primaryKey: boolean; foreignKey: boolean }
   | { type: "status" };
 
 type ObjectFolder = "table" | "view" | "procedure" | "function";
@@ -797,11 +801,11 @@ function pushFolder(
       rows.push({
         id: `${objectId}:${column.name}`,
         depth: 4,
-        label: `${column.primaryKey ? "PK " : ""}${column.name} (${column.dataType}, ${column.nullable ? "null" : "not null"})`,
-        icon: "column",
+        label: `${column.name} (${column.dataType}, ${column.nullable ? "null" : "not null"})`,
+        icon: column.primaryKey ? "primaryKey" : column.foreignKey ? "foreignKey" : "column",
         canExpand: false,
         open: false,
-        kind: { type: "column" },
+        kind: { type: "column", primaryKey: column.primaryKey, foreignKey: column.foreignKey },
       });
     }
   }
