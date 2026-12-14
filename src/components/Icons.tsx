@@ -587,6 +587,15 @@ export function PrimaryKeyIcon({ size = 16 }: IconProps) {
   );
 }
 
+export function ForeignKeyIcon({ size = 16 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M6.2 1.6a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M8.4 7.6 14 13.2M10.2 9.4l-1.4 1.4M12 11.2l-1.4 1.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function LogIcon({ size = 16 }: IconProps) {
   return (
     <LineIcon size={size}>
