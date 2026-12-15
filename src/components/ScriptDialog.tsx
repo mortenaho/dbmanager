@@ -1,6 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { listObjects } from "../api";
 import { errorText, type DbObject, type EngineKind } from "../types";
+import {
+  DatabaseIcon,
+  FolderIcon,
+  FunctionIcon,
+  InsertIcon,
+  ProcedureIcon,
+  ScriptIcon,
+  TableIcon,
+  ViewIcon,
+} from "./Icons";
 
 export type ScriptGenerateOptions = {
   includeCreate: boolean;
@@ -63,6 +73,7 @@ export function ScriptDialog({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const supportsSchemas = engine !== "mysql";
 
   useEffect(() => {
@@ -106,6 +117,14 @@ export function ScriptDialog({
     };
   }, [connectionId, database, object, supportsSchemas]);
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onCancel]);
+
   const schemas = useMemo(() => uniqueSchemas(objects), [objects]);
 
   const visible = useMemo(() => {
@@ -121,16 +140,8 @@ export function ScriptDialog({
     });
   }, [objects, options, filter, schemaFilter, supportsSchemas]);
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, DbObject[]>();
-    for (const item of visible) {
-      const key = schemaKey(item.schema) || "(default)";
-      const list = map.get(key) ?? [];
-      list.push(item);
-      map.set(key, list);
-    }
-    return [...map.entries()];
-  }, [visible]);
+  const groups = useMemo(() => groupVisible(visible), [visible]);
+  const kindCounts = useMemo(() => countKinds(objects), [objects]);
 
   const selectedKeys = useMemo(() => {
     return new Set((options.selected ?? []).map((item) => keyOf(item.schema, item.name, item.kind)));
@@ -164,11 +175,6 @@ export function ScriptDialog({
         : [];
       return { ...current, selected: [...kept, ...added] };
     });
-  }
-
-  function toggleSchemaVisible(schema: string, checked: boolean) {
-    const items = visible.filter((item) => schemaKey(item.schema) === schemaKey(schema));
-    selectItems(items, checked);
   }
 
   function toggleSchemaFilter(schema: string, checked: boolean) {
@@ -216,113 +222,56 @@ export function ScriptDialog({
   }
 
   const title = object
-    ? `Generate Script · ${object.schema ? `${object.schema}.` : ""}${object.name}`
-    : `Generate Script · ${database}`;
+    ? `${object.schema ? `${object.schema}.` : ""}${object.name}`
+    : database;
+  const scripted = useMemo(
+    () => filterSelected(options.selected ?? [], objects, options, schemaFilter, supportsSchemas),
+    [objects, options, schemaFilter, supportsSchemas],
+  );
 
-  const selectedCount = options.selected?.length ?? 0;
+  function toggleCollapsed(id: string) {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   return (
     <div className="overlay front" onMouseDown={onCancel}>
       <div className="dialog script-dialog" onMouseDown={(event) => event.stopPropagation()}>
-        <div className="dialog-title">{title}</div>
+        <div className="dialog-title">
+          <ScriptIcon size={16} />
+          <span>Generate Script</span>
+          <span className="script-title-target">{title}</span>
+        </div>
+        <div className="script-toolbar">
+          <Toggle icon={<DatabaseIcon />} label="Database" checked={options.includeDatabase} disabled={busy} onChange={(checked) => patch({ includeDatabase: checked })} />
+          <Toggle icon={<ScriptIcon />} label="Structure" checked={options.includeCreate} disabled={busy} onChange={(checked) => patch({ includeCreate: checked })} />
+          <Toggle icon={<InsertIcon />} label="Data" checked={options.includeData} disabled={busy} onChange={(checked) => patch({ includeData: checked })} />
+          {supportsSchemas ? (
+            <Toggle icon={<FolderIcon />} label="Schemas" checked={options.includeSchemas} disabled={busy} onChange={(checked) => patch({ includeSchemas: checked })} />
+          ) : null}
+          <span className="script-tool-gap" />
+          <Toggle icon={<TableIcon />} label="Tables" count={kindCounts.table} checked={options.includeTables} disabled={busy} onChange={(checked) => patch({ includeTables: checked })} />
+          <Toggle icon={<ViewIcon />} label="Views" count={kindCounts.view} checked={options.includeViews} disabled={busy} onChange={(checked) => patch({ includeViews: checked })} />
+          <Toggle icon={<ProcedureIcon />} label="Procedures" count={kindCounts.procedure} checked={options.includeProcedures} disabled={busy} onChange={(checked) => patch({ includeProcedures: checked })} />
+          <Toggle icon={<FunctionIcon />} label="Functions" count={kindCounts.function} checked={options.includeFunctions} disabled={busy} onChange={(checked) => patch({ includeFunctions: checked })} />
+        </div>
         <div className="dialog-body script-body">
-          <p className="script-lead">
-            Choose schemas and objects for the script. Structure writes CREATE statements; data adds INSERT rows.
-          </p>
-          <div className="script-options">
-            <label>
-              <input
-                type="checkbox"
-                checked={options.includeDatabase}
-                disabled={busy}
-                onChange={(event) => patch({ includeDatabase: event.target.checked })}
-              />
-                Database (CREATE IF NOT EXISTS)
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={options.includeCreate}
-                disabled={busy}
-                onChange={(event) => patch({ includeCreate: event.target.checked })}
-              />
-              Structure (CREATE)
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={options.includeData}
-                disabled={busy}
-                onChange={(event) => patch({ includeData: event.target.checked })}
-              />
-              Data (INSERT)
-            </label>
-            {supportsSchemas ? (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={options.includeSchemas}
-                  disabled={busy}
-                  onChange={(event) => patch({ includeSchemas: event.target.checked })}
-                />
-                Schemas (CREATE SCHEMA IF NOT EXISTS)
-              </label>
-            ) : null}
-          </div>
-          <div className="script-options kinds">
-            <label>
-              <input
-                type="checkbox"
-                checked={options.includeTables}
-                disabled={busy}
-                onChange={(event) => patch({ includeTables: event.target.checked })}
-              />
-              Tables
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={options.includeViews}
-                disabled={busy}
-                onChange={(event) => patch({ includeViews: event.target.checked })}
-              />
-              Views
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={options.includeProcedures}
-                disabled={busy}
-                onChange={(event) => patch({ includeProcedures: event.target.checked })}
-              />
-              Procedures
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={options.includeFunctions}
-                disabled={busy}
-                onChange={(event) => patch({ includeFunctions: event.target.checked })}
-              />
-              Functions
-            </label>
-          </div>
           <div className="script-pickers">
             {supportsSchemas ? (
-              <div className="script-picker script-schema-picker">
-                <div className="script-picker-bar">
-                  <strong>Schemas</strong>
+              <div className="script-pane">
+                <div className="script-pane-caption">
+                  <span>Schemas</span>
                   <span className="spacer" />
-                  <button type="button" disabled={busy || loading} onClick={() => selectAllSchemas(true)}>
-                    All
-                  </button>
-                  <button type="button" disabled={busy || loading} onClick={() => selectAllSchemas(false)}>
-                    None
-                  </button>
+                  <button type="button" disabled={busy || loading} onClick={() => selectAllSchemas(true)}>All</button>
+                  <button type="button" disabled={busy || loading} onClick={() => selectAllSchemas(false)}>None</button>
                 </div>
-                <div className="script-object-list compact">
-                  {loading ? <div className="empty-results">Loading...</div> : null}
-                  {!loading && schemas.length === 0 ? <div className="empty-results">No schemas.</div> : null}
+                <div className="script-tree">
+                  {loading ? <div className="tree-muted">Loading...</div> : null}
+                  {!loading && schemas.length === 0 ? <div className="tree-muted">No schemas.</div> : null}
                   {schemas.map((schema) => {
                     const active = schemaFilter?.has(schemaKey(schema)) ?? true;
                     const inSchema = objects.filter((item) => schemaKey(item.schema) === schemaKey(schema));
@@ -330,85 +279,97 @@ export function ScriptDialog({
                       selectedKeys.has(keyOf(item.schema, item.name, item.kind)),
                     ).length;
                     return (
-                      <label key={schema || "(default)"} className="script-object-row">
-                        <input
-                          type="checkbox"
-                          checked={active}
-                          disabled={busy}
-                          onChange={(event) => toggleSchemaFilter(schema, event.target.checked)}
-                        />
-                        <span>{schema || "(default)"}</span>
-                        <span className="script-meta">
-                          {selectedInSchema}/{inSchema.length}
-                        </span>
-                      </label>
+                      <ScriptRow
+                        key={schema || "(default)"}
+                        checked={active}
+                        disabled={busy}
+                        depth={0}
+                        icon={<FolderIcon />}
+                        label={schema || "(default)"}
+                        meta={`${selectedInSchema}/${inSchema.length}`}
+                        onCheck={(checked) => toggleSchemaFilter(schema, checked)}
+                      />
                     );
                   })}
                 </div>
               </div>
             ) : null}
-            <div className="script-picker">
-              <div className="script-picker-bar">
+            <div className="script-pane">
+              <div className="script-pane-caption">
+                <span>Objects</span>
                 <input
                   value={filter}
                   disabled={busy || loading}
-                  placeholder="Filter objects"
+                  placeholder="Filter by name"
+                  aria-label="Filter objects"
                   onChange={(event) => setFilter(event.target.value)}
                 />
-                <button type="button" disabled={busy || loading} onClick={() => selectItems(visible, true)}>
-                  Select visible
-                </button>
-                <button type="button" disabled={busy || loading} onClick={() => selectItems(visible, false)}>
-                  Clear visible
-                </button>
+                <button type="button" disabled={busy || loading} onClick={() => selectItems(visible, true)}>All</button>
+                <button type="button" disabled={busy || loading} onClick={() => selectItems(visible, false)}>None</button>
               </div>
-              <div className="script-object-list">
-                {loading ? <div className="empty-results">Loading objects...</div> : null}
-                {!loading && visible.length === 0 ? <div className="empty-results">No objects match.</div> : null}
-                {grouped.map(([schema, items]) => {
-                  const allSelected = items.every((item) => selectedKeys.has(keyOf(item.schema, item.name, item.kind)));
-                  const someSelected = items.some((item) => selectedKeys.has(keyOf(item.schema, item.name, item.kind)));
-                  return (
-                    <div key={schema} className="script-group">
-                      <label className="script-object-row script-group-head">
-                        <input
-                          type="checkbox"
-                          checked={allSelected}
-                          ref={(node) => {
-                            if (node) node.indeterminate = !allSelected && someSelected;
-                          }}
-                          disabled={busy}
-                          onChange={(event) => toggleSchemaVisible(schema, event.target.checked)}
-                        />
-                        <span className="kind">schema</span>
-                        <span>{schema}</span>
-                        <span className="script-meta">{items.length}</span>
-                      </label>
-                      {items.map((item) => {
-                        const key = keyOf(item.schema, item.name, item.kind);
-                        return (
-                          <label key={key} className="script-object-row nested">
-                            <input
-                              type="checkbox"
-                              checked={selectedKeys.has(key)}
-                              disabled={busy}
-                              onChange={(event) => toggleObject(item, event.target.checked)}
-                            />
-                            <span className="kind">{item.kind}</span>
-                            <span>{item.name}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
+              <div className="script-tree">
+                {loading ? <div className="tree-muted">Loading objects...</div> : null}
+                {!loading && visible.length === 0 ? <div className="tree-muted">No objects match this filter.</div> : null}
+                {groups.map((schema) => (
+                  <div key={schema.key}>
+                    {groups.length > 1 ? (
+                      <SchemaFolder
+                        schema={schema}
+                        selectedKeys={selectedKeys}
+                        busy={busy}
+                        open={!collapsed.has(schema.key)}
+                        onToggle={() => toggleCollapsed(schema.key)}
+                        onCheck={(checked) => selectItems(schema.kinds.flatMap((group) => group.items), checked)}
+                      />
+                    ) : null}
+                    {collapsed.has(schema.key) ? null : schema.kinds.map((group) => {
+                      const groupId = `${schema.key}:${group.kind}`;
+                      const allSelected = group.items.every((item) => selectedKeys.has(keyOf(item.schema, item.name, item.kind)));
+                      const someSelected = group.items.some((item) => selectedKeys.has(keyOf(item.schema, item.name, item.kind)));
+                      const open = !collapsed.has(groupId);
+                      const depth = groups.length > 1 ? 1 : 0;
+                      return (
+                        <div key={groupId}>
+                          <ScriptRow
+                            checked={allSelected}
+                            indeterminate={!allSelected && someSelected}
+                            disabled={busy}
+                            depth={depth}
+                            open={open}
+                            icon={kindIcon(group.kind)}
+                            label={group.label}
+                            meta={String(group.items.length)}
+                            onToggle={() => toggleCollapsed(groupId)}
+                            onCheck={(checked) => selectItems(group.items, checked)}
+                          />
+                          {open
+                            ? group.items.map((item) => {
+                                const key = keyOf(item.schema, item.name, item.kind);
+                                return (
+                                  <ScriptRow
+                                    key={key}
+                                    checked={selectedKeys.has(key)}
+                                    disabled={busy}
+                                    depth={depth + 1}
+                                    icon={kindIcon(item.kind)}
+                                    label={item.name}
+                                    onCheck={(checked) => toggleObject(item, checked)}
+                                  />
+                                );
+                              })
+                            : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
               </div>
             </div>
           </div>
         </div>
         {error ? <div className="dialog-error">{error}</div> : null}
         <div className="dialog-actions">
-          <span className="script-count">{selectedCount} object(s) selected</span>
+          <span className="script-count">{scriptSummary(scripted.length, options, supportsSchemas)}</span>
           <span className="spacer" />
           <button type="button" className="default" disabled={busy || loading} onClick={() => void submit()}>
             {busy ? "Generating..." : "Generate"}
@@ -420,6 +381,155 @@ export function ScriptDialog({
       </div>
     </div>
   );
+}
+
+function Toggle(props: {
+  icon: ReactNode;
+  label: string;
+  count?: number;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className={`script-toggle${props.checked ? " on" : ""}`} title={props.label}>
+      <input
+        type="checkbox"
+        checked={props.checked}
+        disabled={props.disabled}
+        onChange={(event) => props.onChange(event.target.checked)}
+      />
+      {props.icon}
+      <span>{props.label}</span>
+      {props.count != null ? <em>{props.count}</em> : null}
+    </label>
+  );
+}
+
+function ScriptRow(props: {
+  checked: boolean;
+  indeterminate?: boolean;
+  disabled?: boolean;
+  depth: number;
+  open?: boolean;
+  icon: ReactNode;
+  label: string;
+  meta?: string;
+  onToggle?: () => void;
+  onCheck: (checked: boolean) => void;
+}) {
+  const expandable = props.onToggle != null;
+  return (
+    <div
+      className={`tree-row script-row${props.open ? " open" : ""}`}
+      style={{ paddingLeft: 4 + props.depth * 16 }}
+    >
+      <span className="twist" onClick={expandable ? props.onToggle : undefined}>
+        {expandable ? <i /> : null}
+      </span>
+      <input
+        type="checkbox"
+        checked={props.checked}
+        disabled={props.disabled}
+        ref={(node) => {
+          if (node) node.indeterminate = Boolean(props.indeterminate);
+        }}
+        onChange={(event) => props.onCheck(event.target.checked)}
+      />
+      {props.icon}
+      <span className="tree-label" onClick={expandable ? props.onToggle : () => props.onCheck(!props.checked)}>
+        {props.label}
+      </span>
+      {props.meta ? <span className="script-meta">{props.meta}</span> : null}
+    </div>
+  );
+}
+
+function SchemaFolder(props: {
+  schema: { key: string; label: string; kinds: Array<{ items: DbObject[] }> };
+  selectedKeys: Set<string>;
+  busy: boolean;
+  open: boolean;
+  onToggle: () => void;
+  onCheck: (checked: boolean) => void;
+}) {
+  const items = props.schema.kinds.flatMap((group) => group.items);
+  const selected = items.filter((item) => props.selectedKeys.has(keyOf(item.schema, item.name, item.kind))).length;
+  return (
+    <ScriptRow
+      checked={items.length > 0 && selected === items.length}
+      indeterminate={selected > 0 && selected < items.length}
+      disabled={props.busy}
+      depth={0}
+      open={props.open}
+      icon={<FolderIcon />}
+      label={props.schema.label}
+      meta={String(items.length)}
+      onToggle={props.onToggle}
+      onCheck={props.onCheck}
+    />
+  );
+}
+
+function kindIcon(kind: string) {
+  if (kind === "view") return <ViewIcon />;
+  if (kind === "procedure") return <ProcedureIcon />;
+  if (kind === "function") return <FunctionIcon />;
+  return <TableIcon />;
+}
+
+function countKinds(objects: DbObject[]) {
+  const counts = { table: 0, view: 0, procedure: 0, function: 0 };
+  for (const item of objects) {
+    if (item.kind === "table" || item.kind === "view" || item.kind === "procedure" || item.kind === "function") {
+      counts[item.kind] += 1;
+    }
+  }
+  return counts;
+}
+
+function groupVisible(items: DbObject[]) {
+  const order = ["table", "view", "procedure", "function"];
+  const labels: Record<string, string> = {
+    table: "Tables",
+    view: "Views",
+    procedure: "Procedures",
+    function: "Functions",
+  };
+  const schemas = new Map<string, { label: string; kinds: Map<string, DbObject[]> }>();
+  for (const item of items) {
+    const key = schemaKey(item.schema) || "(default)";
+    let schema = schemas.get(key);
+    if (!schema) {
+      schema = { label: item.schema || "(default)", kinds: new Map() };
+      schemas.set(key, schema);
+    }
+    const list = schema.kinds.get(item.kind) ?? [];
+    list.push(item);
+    schema.kinds.set(item.kind, list);
+  }
+  return [...schemas.entries()].map(([key, schema]) => ({
+    key,
+    label: schema.label,
+    kinds: order
+      .filter((kind) => schema.kinds.has(kind))
+      .map((kind) => ({
+        kind,
+        label: labels[kind] ?? kind,
+        items: (schema.kinds.get(kind) ?? []).slice().sort((left, right) => left.name.localeCompare(right.name)),
+      })),
+  }));
+}
+
+function scriptSummary(count: number, options: ScriptGenerateOptions, supportsSchemas: boolean) {
+  const parts = [
+    options.includeDatabase ? "database" : "",
+    supportsSchemas && options.includeSchemas ? "schemas" : "",
+    options.includeCreate ? "structure" : "",
+    options.includeData ? "data" : "",
+  ].filter(Boolean);
+  const objects = count === 1 ? "1 object" : `${count} objects`;
+  return parts.length ? `${objects} · ${parts.join(", ")}` : `${objects} · choose what to include`;
 }
 
 function keyOf(schema: string, name: string, kind: string) {

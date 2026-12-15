@@ -54,7 +54,8 @@ export function TableDesigner(props: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
-  const dragging = useRef<string | null>(null);
+  const dragRef = useRef<{ key: string; pointerId: number; startY: number; moved: boolean } | null>(null);
+  const dropRef = useRef<{ key: string; after: boolean } | null>(null);
   const [dropTarget, setDropTarget] = useState<{ key: string; after: boolean } | null>(null);
   const [naming, setNaming] = useState(false);
   const [schema, setSchema] = useState(props.schema);
@@ -192,6 +193,7 @@ export function TableDesigner(props: {
   });
 
   const current = rows.find((row) => row.key === selected) ?? rows[0];
+  const defaultChoices = current && !current.identity ? defaultPresets(props.engine, current.dataType) : [];
   const currentPosition = rows.findIndex((row) => row.key === current?.key);
   const canMoveUp = currentPosition > 0 && Boolean(current?.name.trim());
   const canMoveDown = currentPosition >= 0 && Boolean(current?.name.trim()) && Boolean(rows[currentPosition + 1]?.name.trim());
@@ -257,6 +259,20 @@ export function TableDesigner(props: {
         return { ...row, primaryKey, nullable: primaryKey ? false : row.nullable };
       }),
     );
+  }
+
+  function reorderColumn(sourceKey: string, targetKey: string, after: boolean) {
+    if (sourceKey === targetKey) return;
+    setRows((items) => {
+      const moved = items.find((item) => item.key === sourceKey);
+      if (!moved?.name.trim()) return items;
+      const next = items.filter((item) => item.key !== sourceKey);
+      const index = next.findIndex((item) => item.key === targetKey);
+      if (index < 0) return items;
+      next.splice(index + (after ? 1 : 0), 0, moved);
+      return next;
+    });
+    setSelected(sourceKey);
   }
 
   function moveColumn(direction: -1 | 1) {
@@ -510,45 +526,49 @@ export function TableDesigner(props: {
           <tbody>
             {rows.map((row) => (
               <tr key={row.key}
+                data-column-key={row.key}
                 className={[row.key === current?.key ? "selected" : "", dropTarget?.key === row.key ? (dropTarget.after ? "td-drop-after" : "td-drop-before") : ""].join(" ")}
-                onMouseDown={() => setSelected(row.key)}
-                onDragOver={(event) => {
-                  if (busy || !dragging.current || !row.name.trim()) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                  const bounds = event.currentTarget.getBoundingClientRect();
-                  setDropTarget({ key: row.key, after: event.clientY >= bounds.top + bounds.height / 2 });
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  if (!busy && dragging.current && dropTarget?.key === row.key) {
-                    const source = dragging.current;
-                    const after = dropTarget.after;
-                    setRows((items) => {
-                      const moved = items.find((item) => item.key === source);
-                      if (!moved || moved.key === row.key) return items;
-                      const next = items.filter((item) => item.key !== source);
-                      const index = next.findIndex((item) => item.key === row.key);
-                      if (index < 0) return items;
-                      next.splice(index + (after ? 1 : 0), 0, moved);
-                      return next;
-                    });
-                    setSelected(source);
-                  }
-                  dragging.current = null;
-                  setDropTarget(null);
-                }}>
+                onMouseDown={() => setSelected(row.key)}>
                 <td className="td-gutter">
-                  <button type="button" className="td-row-handle" draggable={!busy && Boolean(row.name.trim())}
+                  <button type="button" className="td-row-handle"
                     aria-label={`Select or drag ${row.name || "column"}`} title="Drag to reorder columns. Use Move Up / Move Down for keyboard access."
                     onClick={() => setSelected(row.key)}
-                    onDragStart={(event) => {
-                      dragging.current = row.key;
+                    onPointerDown={(event) => {
+                      if (busy || event.button !== 0 || !row.name.trim()) return;
+                      event.preventDefault();
+                      dragRef.current = { key: row.key, pointerId: event.pointerId, startY: event.clientY, moved: false };
+                      event.currentTarget.setPointerCapture(event.pointerId);
                       setSelected(row.key);
-                      event.dataTransfer.effectAllowed = "move";
-                      event.dataTransfer.setData("text/plain", row.key);
                     }}
-                    onDragEnd={() => { dragging.current = null; setDropTarget(null); }}>
+                    onPointerMove={(event) => {
+                      const drag = dragRef.current;
+                      if (!drag || drag.pointerId !== event.pointerId) return;
+                      if (!drag.moved && Math.abs(event.clientY - drag.startY) < 4) return;
+                      drag.moved = true;
+                      const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest("tr[data-column-key]");
+                      if (!(hit instanceof HTMLTableRowElement)) return;
+                      const key = hit.dataset.columnKey;
+                      if (!key || !rows.some((item) => item.key === key && item.name.trim())) return;
+                      const bounds = hit.getBoundingClientRect();
+                      const next = { key, after: event.clientY >= bounds.top + bounds.height / 2 };
+                      dropRef.current = next;
+                      setDropTarget((currentTarget) => currentTarget?.key === next.key && currentTarget.after === next.after ? currentTarget : next);
+                    }}
+                    onPointerUp={(event) => {
+                      const drag = dragRef.current;
+                      if (!drag || drag.pointerId !== event.pointerId) return;
+                      const target = dropRef.current;
+                      dragRef.current = null;
+                      dropRef.current = null;
+                      setDropTarget(null);
+                      if (!drag.moved || !target) return;
+                      reorderColumn(drag.key, target.key, target.after);
+                    }}
+                    onPointerCancel={() => {
+                      dragRef.current = null;
+                      dropRef.current = null;
+                      setDropTarget(null);
+                    }}>
                     {row.primaryKey ? <KeyIcon /> : <span aria-hidden="true">{row.key === current?.key ? "▸" : "⋮"}</span>}
                   </button>
                 </td>
@@ -801,38 +821,39 @@ export function TableDesigner(props: {
               </select>
             </Property>
             <Property label="Default Value or Binding">
-              <div className="td-default-editor">
-                <input
-                  value={current.defaultValue}
-                  disabled={current.identity}
-                  aria-label="Default Value or Binding"
-                  placeholder="Enter a SQL expression or choose a suggestion"
-                  onChange={(event) => update(current.key, { defaultValue: event.target.value })}
-                />
-                {!current.identity && defaultPresets(props.engine, current.dataType).length > 0 ? (
-                  <div className="td-default-assistant" aria-label="Default value suggestions">
-                    <div className="td-default-assistant-heading">
-                      <strong>Suggested defaults</strong>
-                      <span>{props.engine === "mssql" ? "SQL Server" : props.engine === "postgres" ? "PostgreSQL" : "MySQL"} · {current.dataType}</span>
-                    </div>
-                    <div className="td-default-presets">
-                      {defaultPresets(props.engine, current.dataType).map((preset) => (
-                        <button
-                          type="button"
-                          key={preset.value}
-                          title={`Apply ${preset.value}`}
-                          onClick={() => update(current.key, { defaultValue: preset.value })}
-                        >
-                          <span>{preset.label}</span>
-                          <code>{preset.value}</code>
-                        </button>
-                      ))}
-                    </div>
-                    <p>Suggestions are inserted into the draft only. The table changes when you save.</p>
-                  </div>
-                ) : null}
-              </div>
+              <input
+                value={current.defaultValue}
+                disabled={current.identity}
+                aria-label="Default Value or Binding"
+                placeholder={current.identity ? "" : "SQL expression"}
+                onChange={(event) => update(current.key, { defaultValue: event.target.value })}
+              />
             </Property>
+            {defaultChoices.length > 0 ? (
+              <div className="td-default-assistant" aria-label="Default value suggestions">
+                <span className="td-default-caption">
+                  {props.engine === "mssql" ? "SQL Server" : props.engine === "postgres" ? "PostgreSQL" : "MySQL"} · {current.dataType}
+                </span>
+                <div className="td-default-presets">
+                  {defaultChoices.map((preset) => {
+                    const active = current.defaultValue.trim() === preset.value;
+                    return (
+                      <button
+                        type="button"
+                        key={preset.value}
+                        className={active ? "on" : ""}
+                        aria-pressed={active}
+                        title={`${preset.label} (${preset.value}). Inserts into the draft. The table changes when you save.`}
+                        onClick={() => update(current.key, { defaultValue: preset.value })}
+                      >
+                        <span>{preset.label}</span>
+                        <code>{preset.value}</code>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
             <Property label="Comment">
               <textarea
                 className="td-comment"

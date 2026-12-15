@@ -310,6 +310,34 @@ pub async fn script_routine(
     }
 }
 
+pub async fn table_dependencies(
+    conn: &mut mysql_async::Conn,
+    database: &str,
+) -> Result<Vec<(String, String, String, String)>, String> {
+    let rows: Vec<mysql_async::Row> = conn
+        .exec(
+            "SELECT TABLE_NAME, REFERENCED_TABLE_NAME
+             FROM information_schema.KEY_COLUMN_USAGE
+             WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL",
+            (database,),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let table = cell(row, 0)?;
+            let referenced = cell(row, 1)?;
+            Some((
+                database.to_string(),
+                table,
+                database.to_string(),
+                referenced,
+            ))
+        })
+        .collect())
+}
+
 pub async fn script_create(
     conn: &mut mysql_async::Conn,
     database: &str,

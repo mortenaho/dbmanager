@@ -475,6 +475,90 @@ pub async fn script_table(
     Ok((columns, primary_key))
 }
 
+pub async fn foreign_keys(
+    client: &mut MssqlClient,
+    database: &str,
+) -> Result<Vec<super::script::ForeignKey>, String> {
+    let db = quote_mssql(database);
+    let sql = format!(
+        "SELECT fk.name, sch.name, tab.name, pc.name, rsch.name, rtab.name, rc.name,
+                fk.delete_referential_action_desc, fk.update_referential_action_desc
+         FROM {db}.sys.foreign_keys fk
+         INNER JOIN {db}.sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+         INNER JOIN {db}.sys.tables tab ON tab.object_id = fk.parent_object_id
+         INNER JOIN {db}.sys.schemas sch ON sch.schema_id = tab.schema_id
+         INNER JOIN {db}.sys.columns pc
+            ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+         INNER JOIN {db}.sys.tables rtab ON rtab.object_id = fk.referenced_object_id
+         INNER JOIN {db}.sys.schemas rsch ON rsch.schema_id = rtab.schema_id
+         INNER JOIN {db}.sys.columns rc
+            ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
+         ORDER BY sch.name, tab.name, fk.name, fkc.constraint_column_id"
+    );
+    let rows = query_rows(client, &sql, &[]).await?;
+    let mut keys: Vec<super::script::ForeignKey> = Vec::new();
+    for row in &rows {
+        let name = cell(row, 0).unwrap_or_default();
+        let schema = cell(row, 1).unwrap_or_default();
+        let table = cell(row, 2).unwrap_or_default();
+        let column = cell(row, 3).unwrap_or_default();
+        let ref_schema = cell(row, 4).unwrap_or_default();
+        let ref_table = cell(row, 5).unwrap_or_default();
+        let ref_column = cell(row, 6).unwrap_or_default();
+        if name.is_empty() || column.is_empty() || ref_column.is_empty() {
+            continue;
+        }
+        if let Some(existing) = keys
+            .iter_mut()
+            .find(|key| key.name == name && key.schema == schema && key.table == table)
+        {
+            existing.columns.push(column);
+            existing.ref_columns.push(ref_column);
+            continue;
+        }
+        keys.push(super::script::ForeignKey {
+            name,
+            schema,
+            table,
+            columns: vec![column],
+            ref_schema,
+            ref_table,
+            ref_columns: vec![ref_column],
+            on_delete: cell(row, 7).unwrap_or_default(),
+            on_update: cell(row, 8).unwrap_or_default(),
+        });
+    }
+    Ok(keys)
+}
+
+pub async fn view_dependencies(
+    client: &mut MssqlClient,
+    database: &str,
+) -> Result<Vec<(String, String, String, String)>, String> {
+    let db = quote_mssql(database);
+    let sql = format!(
+        "SELECT s.name, o.name, rs.name, ro.name
+         FROM {db}.sys.sql_expression_dependencies d
+         INNER JOIN {db}.sys.objects o ON o.object_id = d.referencing_id AND o.type = 'V'
+         INNER JOIN {db}.sys.schemas s ON s.schema_id = o.schema_id
+         INNER JOIN {db}.sys.objects ro ON ro.object_id = d.referenced_id AND ro.type = 'V'
+         INNER JOIN {db}.sys.schemas rs ON rs.schema_id = ro.schema_id
+         WHERE d.referenced_id IS NOT NULL AND o.object_id <> ro.object_id"
+    );
+    let rows = query_rows(client, &sql, &[]).await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                cell(row, 0)?,
+                cell(row, 1)?,
+                cell(row, 2)?,
+                cell(row, 3)?,
+            ))
+        })
+        .collect())
+}
+
 pub async fn fetch_rows(
     client: &mut MssqlClient,
     schema: &str,
@@ -1263,13 +1347,7 @@ fn format_type(name: &str, max_length: i32, precision: i32, scale: i32) -> Strin
             }
         }
         "decimal" | "numeric" => format!("{name}({precision},{scale})"),
-        "datetime2" | "datetimeoffset" | "time" => {
-            if scale > 0 {
-                format!("{name}({scale})")
-            } else {
-                name.to_string()
-            }
-        }
+        "datetime2" | "datetimeoffset" | "time" => format!("{name}({scale})"),
         _ => name.to_string(),
     }
 }
@@ -1277,8 +1355,17 @@ fn format_type(name: &str, max_length: i32, precision: i32, scale: i32) -> Strin
 #[cfg(test)]
 mod tests {
     use super::{
-        batch_changes_session, batch_defines_module_or_schema, batch_returns_rows, split_go_batches,
+        batch_changes_session, batch_defines_module_or_schema, batch_returns_rows, format_type,
+        split_go_batches,
     };
+
+    #[test]
+    fn temporal_types_keep_scale_zero() {
+        assert_eq!(format_type("datetime2", 8, 0, 0), "datetime2(0)");
+        assert_eq!(format_type("time", 5, 0, 3), "time(3)");
+        assert_eq!(format_type("nvarchar", -1, 0, 0), "nvarchar(max)");
+        assert_eq!(format_type("nvarchar", 100, 0, 0), "nvarchar(50)");
+    }
 
     #[test]
     fn routine_updates_skip_table_and_data_statements() {

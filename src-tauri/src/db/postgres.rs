@@ -290,6 +290,92 @@ pub async fn script_table(
     Ok((columns, primary_key))
 }
 
+pub async fn foreign_keys(client: &Client) -> Result<Vec<super::script::ForeignKey>, String> {
+    let rows = client
+        .query(
+            "SELECT n.nspname, c.relname, con.conname,
+                    pg_get_constraintdef(con.oid, true),
+                    nf.nspname, cf.relname
+             FROM pg_constraint con
+             JOIN pg_class c ON c.oid = con.conrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             JOIN pg_class cf ON cf.oid = con.confrelid
+             JOIN pg_namespace nf ON nf.oid = cf.relnamespace
+             WHERE con.contype = 'f'
+             ORDER BY n.nspname, c.relname, con.conname",
+            &[],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut keys = Vec::new();
+    for row in &rows {
+        let definition: String = row.try_get(3).unwrap_or_default();
+        let (columns, refs, actions) = split_pg_foreign_key(&definition);
+        if columns.is_empty() {
+            continue;
+        }
+        keys.push(super::script::ForeignKey {
+            name: row.try_get::<_, String>(2).unwrap_or_default(),
+            schema: row.try_get::<_, String>(0).unwrap_or_default(),
+            table: row.try_get::<_, String>(1).unwrap_or_default(),
+            columns,
+            ref_schema: row.try_get::<_, String>(4).unwrap_or_default(),
+            ref_table: row.try_get::<_, String>(5).unwrap_or_default(),
+            ref_columns: refs,
+            on_delete: actions.0,
+            on_update: actions.1,
+        });
+    }
+    Ok(keys)
+}
+
+fn split_pg_foreign_key(definition: &str) -> (Vec<String>, Vec<String>, (String, String)) {
+    let upper = definition.to_ascii_uppercase();
+    let Some(fk) = upper.find("FOREIGN KEY") else {
+        return (Vec::new(), Vec::new(), (String::new(), String::new()));
+    };
+    let body = &definition[fk..];
+    let columns = names_in_parens(body);
+    let rest = body.find(')').map(|index| &body[index + 1..]).unwrap_or("");
+    let refs = names_in_parens(rest);
+    let upper_rest = rest.to_ascii_uppercase();
+    let on_delete = pg_action(&upper_rest, "ON DELETE");
+    let on_update = pg_action(&upper_rest, "ON UPDATE");
+    (columns, refs, (on_delete, on_update))
+}
+
+fn names_in_parens(text: &str) -> Vec<String> {
+    let Some(start) = text.find('(') else {
+        return Vec::new();
+    };
+    let Some(end) = text[start + 1..].find(')') else {
+        return Vec::new();
+    };
+    text[start + 1..start + 1 + end]
+        .split(',')
+        .map(|part| part.trim().trim_matches('"').to_string())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+fn pg_action(upper: &str, label: &str) -> String {
+    let Some(index) = upper.find(label) else {
+        return String::new();
+    };
+    let words = upper[index + label.len()..].split_whitespace().take(2);
+    let mut action = String::new();
+    for word in words {
+        if word == "ON" {
+            break;
+        }
+        if !action.is_empty() {
+            action.push('_');
+        }
+        action.push_str(word);
+    }
+    action
+}
+
 pub async fn script_view(client: &Client, schema: &str, name: &str) -> Result<String, String> {
     let rows = client
         .query(

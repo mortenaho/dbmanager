@@ -489,6 +489,10 @@ pub async fn generate_script(
     }
 
     let mut sql = script::script_header(database, options.include_data);
+    if creds.engine == EngineKind::Mssql {
+        // Routines and indexed views fail when these session settings are off.
+        sql.push_str("SET ANSI_NULLS ON;\nGO\nSET QUOTED_IDENTIFIER ON;\nGO\n");
+    }
     let mut warnings = Vec::new();
     if kind == "database" {
         if options.include_database {
@@ -516,27 +520,92 @@ pub async fn generate_script(
                 }
             }
         }
+        let mut tables = Vec::new();
+        let mut views = Vec::new();
+        let mut routines = Vec::new();
         for object in selected {
-            match script_object(
+            match object.kind.as_str() {
+                "table" => tables.push(object),
+                "view" => views.push(object),
+                "procedure" | "function" => routines.push(object),
+                _ => {}
+            }
+        }
+        tables = script::order_by_name(tables);
+        if creds.engine == EngineKind::Mysql {
+            if let EngineConn::Mysql(inner) = conn {
+                if let Ok(edges) = mysql::table_dependencies(inner, database).await {
+                    tables = script::order_dependents(tables, &edges);
+                }
+            }
+        }
+        views = script::order_by_name(views);
+        if creds.engine == EngineKind::Mssql {
+            if let EngineConn::Mssql(client) = conn {
+                if let Ok(edges) = mssql::view_dependencies(client, database).await {
+                    views = script::order_dependents(views, &edges);
+                }
+            }
+        }
+        routines.sort_by(|left, right| {
+            routine_rank(&left.kind)
+                .cmp(&routine_rank(&right.kind))
+                .then_with(|| left.schema.to_ascii_lowercase().cmp(&right.schema.to_ascii_lowercase()))
+                .then_with(|| left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()))
+        });
+
+        let mut bundles = Vec::new();
+        for object in &tables {
+            match script_table_bundle(
                 conn,
                 creds,
                 database,
-                &object,
+                object,
                 options.include_create,
                 options.include_data,
             )
             .await
             {
-                Ok((chunk, notes)) => {
-                    sql.push_str(&chunk);
-                    warnings.extend(notes);
-                }
+                Ok(bundle) => bundles.push(bundle),
                 Err(error) => {
                     warnings.push(format!("{}.{}: {error}", object.schema, object.name));
                     sql.push_str(&format!(
                         "-- skipped {}.{}: {error}\n\n",
                         object.schema, object.name
                     ));
+                }
+            }
+        }
+        // Create every table before inserting rows or adding foreign keys,
+        // so a child table never runs before the table it references.
+        for bundle in &bundles {
+            sql.push_str(&bundle.create);
+        }
+        for bundle in &bundles {
+            sql.push_str(&bundle.insert);
+            warnings.extend(bundle.warnings.clone());
+        }
+        if options.include_create {
+            match foreign_key_sql(conn, creds, database, &tables).await {
+                Ok(chunk) => sql.push_str(&chunk),
+                Err(error) => {
+                    warnings.push(format!("Foreign keys: {error}"));
+                    sql.push_str(&format!("-- skipped foreign keys: {error}\n\n"));
+                }
+            }
+            for object in views.iter().chain(routines.iter()) {
+                match script_object(conn, creds, database, object, true, false).await {
+                    Ok((chunk, notes)) => {
+                        sql.push_str(&chunk);
+                        warnings.extend(notes);
+                    }
+                    Err(error) => {
+                        warnings.push(format!("{}.{}: {error}", object.schema, object.name));
+                        sql.push_str(&format!(
+                            "-- skipped {}.{}: {error}\n\n",
+                            object.schema, object.name
+                        ));
+                    }
                 }
             }
         }
@@ -593,36 +662,18 @@ async fn script_object(
     let mut warnings = Vec::new();
     match object.kind.as_str() {
         "table" => {
-            if include_create {
-                sql.push_str(
-                    &create_table_sql(conn, creds, database, &object.schema, &object.name).await?,
-                );
-                sql.push_str("\n\n");
-            }
-            if include_data {
-                let identity_insert =
-                    mssql_identity(conn, database, &object.schema, &object.name).await;
-                let data = fetch_rows(conn, creds, database, &object.schema, &object.name).await?;
-                if data.truncated {
-                    let note = format!(
-                        "{}.{} was limited to {} rows.",
-                        object.schema,
-                        object.name,
-                        script::SCRIPT_ROW_LIMIT
-                    );
-                    warnings.push(note.clone());
-                    sql.push_str(&format!("-- {note}\n"));
-                }
-                sql.push_str(&script::insert_sql(
-                    creds.engine,
-                    &object.schema,
-                    &object.name,
-                    &data.columns,
-                    &data.rows,
-                    identity_insert,
-                ));
-                sql.push('\n');
-            }
+            let bundle = script_table_bundle(
+                conn,
+                creds,
+                database,
+                object,
+                include_create,
+                include_data,
+            )
+            .await?;
+            sql.push_str(&bundle.create);
+            sql.push_str(&bundle.insert);
+            warnings.extend(bundle.warnings);
         }
         "view" if include_create => {
             if creds.engine == EngineKind::Mssql {
@@ -659,49 +710,203 @@ async fn script_object(
     Ok((sql, warnings))
 }
 
-async fn mssql_identity(conn: &mut EngineConn, database: &str, schema: &str, name: &str) -> bool {
-    let EngineConn::Mssql(client) = conn else {
-        return false;
-    };
-    match mssql::script_table(client, database, schema, name).await {
-        Ok((columns, _)) => columns.iter().any(|column| column.identity),
-        Err(_) => false,
-    }
+struct TableBundle {
+    create: String,
+    insert: String,
+    warnings: Vec<String>,
 }
 
-async fn create_table_sql(
+fn routine_rank(kind: &str) -> u8 {
+    if kind == "function" { 0 } else { 1 }
+}
+
+async fn script_table_bundle(
     conn: &mut EngineConn,
     creds: &Credentials,
     database: &str,
-    schema: &str,
-    name: &str,
-) -> Result<String, String> {
-    match conn {
+    object: &DbObject,
+    include_create: bool,
+    include_data: bool,
+) -> Result<TableBundle, String> {
+    if let EngineConn::Mysql(inner) = conn {
+        let create = if include_create {
+            let mut statement = mysql::script_create(inner, database, &object.name, "table").await?;
+            if !statement.ends_with('\n') {
+                statement.push('\n');
+            }
+            statement.push('\n');
+            statement
+        } else {
+            String::new()
+        };
+        let (insert, warnings) = if include_data {
+            let data = mysql::fetch_rows(inner, database, &object.name, script::SCRIPT_ROW_LIMIT).await?;
+            assemble_insert(EngineKind::Mysql, object, &data, None, false)
+        } else {
+            (String::new(), Vec::new())
+        };
+        return Ok(TableBundle { create, insert, warnings });
+    }
+    let (columns, primary_key) = match conn {
         EngineConn::Postgres(clients) => {
             let client = postgres::ensure(clients, creds, database).await?;
-            let (columns, primary_key) = postgres::script_table(client, schema, name).await?;
-            Ok(script::create_table_sql(
-                EngineKind::Postgres,
-                schema,
-                name,
-                &columns,
-                &primary_key,
-            ))
+            postgres::script_table(client, &object.schema, &object.name).await?
         }
-        EngineConn::Mysql(conn) => mysql::script_create(conn, database, name, "table").await,
         EngineConn::Mssql(client) => {
-            let (columns, primary_key) =
-                mssql::script_table(client, database, schema, name).await?;
-            Ok(script::create_table_sql(
-                EngineKind::Mssql,
-                schema,
-                name,
-                &columns,
-                &primary_key,
-            ))
+            mssql::script_table(client, database, &object.schema, &object.name).await?
         }
-        EngineConn::Closed => Err("Connection is closed.".into()),
+        EngineConn::Mysql(_) | EngineConn::Closed => return Err("Connection is closed.".into()),
+    };
+    owned_table_bundle(
+        conn,
+        creds,
+        database,
+        object,
+        columns,
+        primary_key,
+        include_create,
+        include_data,
+    )
+    .await
+}
+
+async fn owned_table_bundle(
+    conn: &mut EngineConn,
+    creds: &Credentials,
+    database: &str,
+    object: &DbObject,
+    columns: Vec<script::ScriptColumn>,
+    primary_key: Vec<String>,
+    include_create: bool,
+    include_data: bool,
+) -> Result<TableBundle, String> {
+    let mut create = String::new();
+    if include_create {
+        create.push_str(&script::create_table_sql(
+            creds.engine,
+            &object.schema,
+            &object.name,
+            &columns,
+            &primary_key,
+        ));
+        create.push('\n');
+        if creds.engine == EngineKind::Mssql {
+            create.push_str("GO\n");
+        }
+        create.push('\n');
     }
+    let (insert, warnings) = if include_data {
+        let data = fetch_rows(conn, creds, database, &object.schema, &object.name).await?;
+        let identity = columns.iter().any(|column| column.identity && script::can_insert_column(creds.engine, column));
+        assemble_insert(creds.engine, object, &data, Some(&columns), identity)
+    } else {
+        (String::new(), Vec::new())
+    };
+    Ok(TableBundle { create, insert, warnings })
+}
+
+fn assemble_insert(
+    engine: EngineKind,
+    object: &DbObject,
+    data: &script::TableData,
+    columns: Option<&[script::ScriptColumn]>,
+    identity: bool,
+) -> (String, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut sql = String::new();
+    if data.truncated {
+        let note = format!(
+            "{}.{} was limited to {} rows.",
+            object.schema,
+            object.name,
+            script::SCRIPT_ROW_LIMIT
+        );
+        warnings.push(note.clone());
+        sql.push_str(&format!("-- {note}\n"));
+    }
+    let (names, types, rows) = match columns {
+        Some(columns) => {
+            let keep: Vec<&script::ScriptColumn> = columns
+                .iter()
+                .filter(|column| script::can_insert_column(engine, column))
+                .collect();
+            let indexes: Vec<Option<usize>> = keep
+                .iter()
+                .map(|column| {
+                    data.columns
+                        .iter()
+                        .position(|name| name.eq_ignore_ascii_case(&column.name))
+                })
+                .collect();
+            let names = keep.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
+            let types = keep.iter().map(|column| column.data_type.clone()).collect::<Vec<_>>();
+            let rows = data
+                .rows
+                .iter()
+                .map(|row| {
+                    indexes
+                        .iter()
+                        .map(|index| index.and_then(|position| row.get(position).cloned()).unwrap_or(None))
+                        .collect()
+                })
+                .collect();
+            (names, types, rows)
+        }
+        None => (data.columns.clone(), Vec::new(), data.rows.clone()),
+    };
+    sql.push_str(&script::insert_sql(
+        engine,
+        &object.schema,
+        &object.name,
+        &names,
+        &rows,
+        identity,
+        &types,
+    ));
+    if engine == EngineKind::Mssql && sql.contains("INSERT ") {
+        if !sql.ends_with('\n') {
+            sql.push('\n');
+        }
+        sql.push_str("GO\n");
+    }
+    (sql, warnings)
+}
+
+async fn foreign_key_sql(
+    conn: &mut EngineConn,
+    creds: &Credentials,
+    database: &str,
+    tables: &[DbObject],
+) -> Result<String, String> {
+    if tables.is_empty() {
+        return Ok(String::new());
+    }
+    let keys = match conn {
+        EngineConn::Mssql(client) => mssql::foreign_keys(client, database).await?,
+        EngineConn::Postgres(clients) => {
+            let client = postgres::ensure(clients, creds, database).await?;
+            postgres::foreign_keys(client).await?
+        }
+        EngineConn::Mysql(_) | EngineConn::Closed => return Ok(String::new()),
+    };
+    let included: std::collections::HashSet<(String, String)> = tables
+        .iter()
+        .map(|object| (object.schema.to_ascii_lowercase(), object.name.to_ascii_lowercase()))
+        .collect();
+    let mut sql = String::new();
+    for key in keys {
+        let parent = (key.schema.to_ascii_lowercase(), key.table.to_ascii_lowercase());
+        let referenced = (key.ref_schema.to_ascii_lowercase(), key.ref_table.to_ascii_lowercase());
+        if !included.contains(&parent) || !included.contains(&referenced) {
+            continue;
+        }
+        if key.columns.is_empty() || key.columns.len() != key.ref_columns.len() {
+            continue;
+        }
+        sql.push_str(&script::add_foreign_key_sql(creds.engine, &key));
+        sql.push_str("\n\n");
+    }
+    Ok(sql)
 }
 
 async fn create_view_sql(
