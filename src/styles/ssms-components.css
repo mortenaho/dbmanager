@@ -204,8 +204,10 @@
   color: var(--text);
 }
 
-.context-menu button:hover:not(:disabled) {
+.context-menu button:hover:not(:disabled),
+.context-menu button:focus-visible:not(:disabled) {
   background: var(--ssms-accent-soft);
+  outline: none;
 }
 
 .context-menu .menu-sep {

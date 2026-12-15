@@ -1285,7 +1285,8 @@ kbd {
   padding: 4px 12px 4px 8px;
   white-space: nowrap;
 }
-.context-menu button:hover:not(:disabled) { background: var(--selection); }
+.context-menu button:hover:not(:disabled),
+.context-menu button:focus-visible:not(:disabled) { background: var(--selection); outline: none; }
 .context-menu button:disabled { color: var(--c9a9a9a); }
 .context-menu .hint { color: var(--muted); font-size: 12px; }
 .context-menu button:disabled .hint { color: var(--cb5b5b5); }

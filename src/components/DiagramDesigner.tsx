@@ -21,9 +21,9 @@ import { errorText, type EngineKind } from "../types";
 const hintKey = { tab: 2, enter: 3, escape: 9, space: 10, up: 16, down: 18, ctrl: 2048 };
 import {
   ArrangeIcon,
+  ForeignKeyIcon,
   HistoryIcon,
   ImplementIcon,
-  LinkIcon,
   ManyToManyIcon,
   OneToManyIcon,
   OneToOneIcon,
@@ -37,7 +37,7 @@ import {
 function SnippetIcon({ id }: { id: string }) {
   if (id === "table") return <TableIcon size={14} />;
   if (id === "pk") return <PrimaryKeyIcon size={14} />;
-  if (id === "fk") return <LinkIcon size={14} />;
+  if (id === "fk") return <ForeignKeyIcon size={14} />;
   if (id === "ref") return <OneToManyIcon size={14} />;
   if (id === "unique") return <UniqueIcon size={14} />;
   if (id === "timestamps") return <HistoryIcon size={14} />;

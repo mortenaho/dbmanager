@@ -3,44 +3,44 @@ type IconProps = { size?: number };
 export function ServerIcon({ size = 16 }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="1.2" y="1.3" width="13.6" height="5.6" rx="1" fill="#e7eef6" stroke="#3e5366" strokeWidth="0.8" />
-      <rect x="1.2" y="8.1" width="13.6" height="5.6" rx="1" fill="#e7eef6" stroke="#3e5366" strokeWidth="0.8" />
-      <circle cx="3.5" cy="4.1" r="0.75" fill="#2f9e4f" />
-      <circle cx="3.5" cy="10.9" r="0.75" fill="#2b88d8" />
-      <path d="M5.6 4.1 h7.2 M5.6 10.9 h7.2" stroke="#7e94a8" strokeWidth="0.9" strokeLinecap="round" />
+      <rect x="1.5" y="1.5" width="13" height="5" rx="1.2" fill="#eef3f8" stroke="#4b5f73" strokeWidth="0.9" />
+      <rect x="1.5" y="8.5" width="13" height="5" rx="1.2" fill="#eef3f8" stroke="#4b5f73" strokeWidth="0.9" />
+      <circle cx="3.7" cy="4" r="0.75" fill="#2e9b57" />
+      <circle cx="3.7" cy="11" r="0.75" fill="#2b88d8" />
+      <path d="M5.8 4h6.8M5.8 11h6.8" stroke="#7b8ea1" strokeWidth="0.9" strokeLinecap="round" />
     </svg>
   );
 }
 
-export function SqlServerLogo({ size = 18 }: IconProps) {
+export function SqlServerLogo({ size = 16 }: IconProps) {
   return (
-    <svg className="engine-logo engine-logo-sqlserver" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4.2 6.1v11.2c0 2.1 3.9 3.8 8.8 3.8s6.8-1.7 6.8-3.8V6.1" fill="#f3f5f7" stroke="#a4262c" strokeWidth="1.25" />
-      <ellipse cx="11" cy="6.1" rx="6.8" ry="3.3" fill="#d83b40" stroke="#a4262c" strokeWidth="1.25" />
-      <path d="M4.3 11.6c0 1.8 3 3.2 6.7 3.2s6.7-1.4 6.7-3.2M4.3 16.3c0 1.8 3 3.2 6.7 3.2" fill="none" stroke="#a4262c" strokeWidth="1.05" />
-      <path d="M18 10.1h3.1v7.1c0 1.5-1.1 2.5-2.6 2.5h-.6" fill="none" stroke="#a4262c" strokeWidth="1.3" strokeLinecap="round" />
+    <svg className="engine-logo engine-logo-sqlserver" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <ellipse cx="8" cy="4.1" rx="4.8" ry="1.9" fill="#f6d7d8" stroke="#a72a2f" strokeWidth="0.9" />
+      <path d="M3.2 4.1v7.4c0 1.05 2.15 1.9 4.8 1.9s4.8-.85 4.8-1.9V4.1" fill="#fbefef" stroke="#a72a2f" strokeWidth="0.9" />
+      <path d="M3.2 7.4c0 1.05 2.15 1.9 4.8 1.9s4.8-.85 4.8-1.9M3.2 10.1c0 1.05 2.15 1.9 4.8 1.9s4.8-.85 4.8-1.9" fill="none" stroke="#bf3b40" strokeWidth="0.8" />
     </svg>
   );
 }
 
-export function PostgreSqlLogo({ size = 18 }: IconProps) {
+export function PostgreSqlLogo({ size = 16 }: IconProps) {
   return (
-    <svg className="engine-logo engine-logo-postgres" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M6.1 8.2c-.2-2.6 1.5-4.9 4.1-5.3 2.2-.4 4.7.4 6.1 2.1 1.1 1.2 1.4 2.7 1.1 4.2l-.4 2.2c-.2 1.2-.1 2.1.4 2.9l1.2 1.8c.5.8.2 1.8-.7 2.1l-1.2.4c-.9.3-1.8-.1-2.1-1l-.7-2.1-1.1 1.1-.1 2.6c0 .9-.7 1.6-1.6 1.6h-.6c-.9 0-1.6-.7-1.6-1.6v-3.4c-1.7-.5-2.8-1.8-3.1-3.7l-.3-2.2c-.1-.7.1-1.2.6-1.7Z" fill="#336791" />
-      <path d="M6.2 8.8c-1.2-.6-2.1-.1-2.3 1-.2 1.2.5 2.3 1.7 2.6l1.4.3M16.4 7.7c1.1-.6 2.2-.4 2.8.4.5.7.4 1.7-.4 2.4l-1.4 1.1M10 6.7c.5-.3 1-.3 1.5 0" fill="none" stroke="#e9f1f7" strokeWidth="1.15" strokeLinecap="round" />
-      <circle cx="13.8" cy="7.5" r=".65" fill="#fff" />
-      <path d="M14.4 7.5h1.2" stroke="#fff" strokeWidth=".8" strokeLinecap="round" />
+    <svg className="engine-logo engine-logo-postgres" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M6.1 1.8c-1.8.2-3.1 1.7-3 3.6.1 1-.2 1.5-.8 2.1-.4.4-.4 1 0 1.4.4.4 1 .5 1.5.2.2.8.6 1.5 1.2 2 .4.3.6.8.6 1.3v1.5H7V12c0-.4.3-.7.7-.7h.6c.4 0 .7.3.7.7v1.9h1.4v-1.7c0-.6.2-1.1.7-1.5l.7-.6c.9-.8 1.3-2 1.1-3.3-.3-2.5-2.1-4.7-4.7-5H6.1Z" fill="#336791" />
+      <path d="M3 7.2c-.5-.2-.9 0-1 .4-.1.5.2.9.8 1l.6.1" fill="none" stroke="#dbeaf7" strokeWidth="0.75" strokeLinecap="round" />
+      <path d="M10.8 6.8c.7-.3 1.3-.2 1.7.2.3.4.3.9-.1 1.3l-.8.7" fill="none" stroke="#dbeaf7" strokeWidth="0.75" strokeLinecap="round" />
+      <circle cx="8.8" cy="5.1" r="0.55" fill="#fff" />
+      <path d="M9.3 5.1h.8" stroke="#fff" strokeWidth="0.7" strokeLinecap="round" />
     </svg>
   );
 }
 
-export function MySqlLogo({ size = 18 }: IconProps) {
+export function MySqlLogo({ size = 16 }: IconProps) {
   return (
-    <svg className="engine-logo engine-logo-mysql" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M3 16.6c2.4-1.2 4.3-3.2 5.3-5.5.7-1.6 1.4-3.5 3.1-4.3 1.5-.7 3.1-.1 4.1 1.1.8 1 1.5 2.3 2.6 2.9 1 .6 2.1.7 3.2.6-.7 1.1-2 1.7-3.4 1.6-1.3-.1-2.4-.9-3.1-1.8-1.2 2.1-2.6 3.5-4.5 4.5-2.1 1.1-4.7 1.6-7.3 1.1Z" fill="#00758f" />
-      <path d="M8.2 11.1c.1-2.1 1.2-4.1 3.2-4.9 1.8-.7 3.9-.2 5 1.2M17 11.2c1.2.6 2.4.7 3.7.4M9.6 15.2c-1.4 1.4-3 2.1-5 2.4" fill="none" stroke="#00758f" strokeWidth="1.15" strokeLinecap="round" />
-      <path d="M11.5 6.2c.9-1 2.1-1.5 3.5-1.5M14.7 4.6l1.5.1-.6 1.3" fill="none" stroke="#f29111" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="15.5" cy="8.2" r=".55" fill="#f29111" />
+    <svg className="engine-logo engine-logo-mysql" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M2.1 11.3c1.7-.5 2.9-1.6 3.7-3.3.6-1.3 1.1-2.6 2.5-3.1 1.3-.5 2.6.1 3.4 1.2.5.7 1 1.4 1.8 1.7.5.2 1 .2 1.5.1-.6.9-1.5 1.3-2.6 1.2-1-.1-1.8-.6-2.4-1.4-.9 1.5-2 2.5-3.5 3.2-1.4.6-2.9.9-4.4.4Z" fill="#00758f" />
+      <path d="M9.1 4.8c.8-.8 1.8-1.1 2.9-1" fill="none" stroke="#f29111" strokeWidth="0.9" strokeLinecap="round" />
+      <path d="M11.6 3.7l1.1.2-.5.9" fill="none" stroke="#f29111" strokeWidth="0.9" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="11.2" cy="6.4" r="0.45" fill="#f29111" />
     </svg>
   );
 }
@@ -579,10 +579,25 @@ export function MessagesIcon({ size = 16 }: IconProps) {
 export function PrimaryKeyIcon({ size = 16 }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M6.2 1.6a3 3 0 0 1 1.1 5.8l.3.2 1.2-.1.6.7-.7.7.8.1.5.6-.9.8H7.5l-.4-1.4A3 3 0 1 1 6.2 1.6zm.1 1.5a1.4 1.4 0 1 0 .1 2.8 1.4 1.4 0 0 0-.1-2.8z"
-      />
+      <g fill="none" stroke="#c58a00" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="5.2" cy="5.4" r="2.4" fill="#ffd86a" />
+        <path d="M7.3 7.1 12.8 12.6v1.2h-1.3l-.7-.8v-1h-1v-1l-.8-.8" fill="#ffd86a" />
+        <path d="M10.1 10.3h1.2" />
+      </g>
+      <circle cx="5.2" cy="5.4" r="0.9" fill="#c58a00" />
+    </svg>
+  );
+}
+
+export function ForeignKeyIcon({ size = 16 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <g fill="none" stroke="#6b7280" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="5.2" cy="5.4" r="2.4" fill="#e7ebf0" />
+        <path d="M7.3 7.1 12.8 12.6v1.2h-1.3l-.7-.8v-1h-1v-1l-.8-.8" fill="#e7ebf0" />
+        <path d="M10.1 10.3h1.2" />
+      </g>
+      <circle cx="5.2" cy="5.4" r="0.9" fill="#6b7280" />
     </svg>
   );
 }

@@ -977,10 +977,12 @@ function Property(props: { label: string; children: ReactNode }) {
 function KeyIcon() {
   return (
     <svg className="td-key" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-      <path
-        fill="#c8960a"
-        d="M6.2 1.4a3.1 3.1 0 0 1 1.2 6l.2.2 1.1-.1.7.8-.8.8.9.1.6.7-1 .9H7.4l-.5-1.5A3.1 3.1 0 1 1 6.2 1.4zm.1 1.6a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"
-      />
+      <g fill="none" stroke="#b87900" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="5.2" cy="5.4" r="2.4" fill="#ffd86a" />
+        <path d="M7.3 7.1 12.8 12.6v1.2h-1.3l-.7-.8v-1h-1v-1l-.8-.8" fill="#ffd86a" />
+        <path d="M10.1 10.3h1.2" />
+      </g>
+      <circle cx="5.2" cy="5.4" r="0.9" fill="#b87900" />
     </svg>
   );
 }

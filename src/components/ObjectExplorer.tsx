@@ -22,6 +22,7 @@ import {
   NewQueryIcon,
   NewTableIcon,
   PlugIcon,
+  PrimaryKeyIcon,
   ProcedureIcon,
   RefreshIcon,
   RenameIcon,
@@ -136,7 +137,22 @@ export function ObjectExplorer({
       setMenu(null);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenu(null);
+      if (event.key === "Escape") {
+        setMenu(null);
+        return;
+      }
+      const root = menuRef.current;
+      if (!root) return;
+      const items = [...root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
+      if (items.length === 0) return;
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+      }
+      if (event.key === "ArrowDown") items[(index + 1 + items.length) % items.length].focus();
+      else if (event.key === "ArrowUp") items[(index <= 0 ? items.length : index) - 1].focus();
+      else if (event.key === "Home") items[0].focus();
+      else if (event.key === "End") items[items.length - 1].focus();
     };
     window.addEventListener("mousedown", close);
     window.addEventListener("keydown", onKey);
@@ -351,9 +367,8 @@ export function ObjectExplorer({
       onSelectContext(item.kind.connection.id, item.kind.database);
       if (opening) void loadSchemas(item.kind.connection, item.kind.database);
     } else if (item.kind.type === "folder") {
-      const { connection, database, folder, title } = item.kind;
+      const { connection, database } = item.kind;
       onSelectContext(connection.id, database);
-      publishDetails(connection, database, folder, title, objects);
       if (!objects[`${connection.id}:${database}`]) void loadObjects(connection, database);
     } else if (item.kind.type === "object" && opening) {
       void loadColumns(item.kind.connection, item.kind.database, item.kind.object);
@@ -394,7 +409,7 @@ export function ObjectExplorer({
         { label: "Refresh", icon: <RefreshIcon />, action: () => refreshConnection(connection.id) },
       ]);
     } else if (item.kind.type === "folder") {
-      const { connection, database, folder } = item.kind;
+      const { connection, database, folder, title } = item.kind;
       const items =
         folder === "table"
           ? [
@@ -407,6 +422,11 @@ export function ObjectExplorer({
           : [];
       openMenu(event, [
         ...items,
+        {
+          label: "View Details",
+          icon: folder === "view" ? <ViewIcon /> : folder === "procedure" ? <ProcedureIcon /> : folder === "function" ? <FunctionIcon /> : <TableIcon />,
+          action: () => publishDetails(connection, database, folder, title, objects),
+        },
         { label: "Refresh", icon: <RefreshIcon />, action: () => refreshConnection(connection.id) },
       ]);
     } else if (item.kind.type === "object") {
@@ -442,6 +462,8 @@ export function ObjectExplorer({
       }
       openMenu(event, [
         { label: "Design", icon: <DesignIcon />, action: () => onDesignTable(connection.id, database, object.schema, object.name) },
+        { label: "Edit / Script as CREATE", icon: <ScriptIcon />, action: () => onGenerateScript(connection.id, database, object, "create") },
+        { label: "Rename", icon: <RenameIcon />, action: () => onRenameTable(connection.id, database, object.schema, object.name) },
         {
           label: topLabel,
           icon: <SelectRowsIcon />,
@@ -453,7 +475,6 @@ export function ObjectExplorer({
               objectTabTitle(connection.engine, object.schema, object.name),
             ),
         },
-        { label: "Script as CREATE", icon: <ScriptIcon />, action: () => onGenerateScript(connection.id, database, object, "create") },
         { label: "Script as INSERT", icon: <InsertIcon />, action: () => onGenerateScript(connection.id, database, object, "insert") },
         {
           label: "Script as CREATE and INSERT",
@@ -465,7 +486,6 @@ export function ObjectExplorer({
           icon: <ScriptIcon />,
           action: () => onGenerateScript(connection.id, database, object, "schema"),
         },
-        { label: "Rename", icon: <RenameIcon />, action: () => onRenameTable(connection.id, database, object.schema, object.name) },
         { label: "New Query", icon: <NewQueryIcon />, action: () => onNewQuery(connection.id, database) },
       ]);
     }
@@ -604,7 +624,7 @@ function clampTreeStart(rowCount: number, index: number, viewport: number): numb
   return Math.min(Math.max(0, index), maxStart);
 }
 
-type IconName = "server" | "database" | "folder" | "table" | "view" | "procedure" | "function" | "column" | "none";
+type IconName = "server" | "database" | "folder" | "table" | "view" | "procedure" | "function" | "column" | "primaryKey" | "none";
 
 const ICONS: Record<IconName, ReactNode> = {
   server: <ServerIcon />,
@@ -615,6 +635,7 @@ const ICONS: Record<IconName, ReactNode> = {
   procedure: <ProcedureIcon />,
   function: <FunctionIcon />,
   column: <ColumnIcon />,
+  primaryKey: <PrimaryKeyIcon />,
   none: null,
 };
 
@@ -797,8 +818,8 @@ function pushFolder(
       rows.push({
         id: `${objectId}:${column.name}`,
         depth: 4,
-        label: `${column.primaryKey ? "PK " : ""}${column.name} (${column.dataType}, ${column.nullable ? "null" : "not null"})`,
-        icon: "column",
+        label: `${column.name} (${column.dataType}, ${column.nullable ? "null" : "not null"})`,
+        icon: column.primaryKey ? "primaryKey" : "column",
         canExpand: false,
         open: false,
         kind: { type: "column" },
