@@ -60,12 +60,12 @@ export function TableDesigner(props: {
   const [naming, setNaming] = useState(false);
   const [schema, setSchema] = useState(props.schema);
   const [tableName, setTableName] = useState(props.name);
-  const [gridHeight, setGridHeight] = useState(() => {
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
     try {
-      const height = Number(localStorage.getItem("dbmanager.tableDesign.gridHeight"));
-      return Number.isFinite(height) && height >= 120 && height <= 560 ? height : 280;
+      const width = Number(localStorage.getItem("dbmanager.tableDesign.sidebarWidth"));
+      return Number.isFinite(width) && width >= 280 && width <= 720 ? width : 420;
     } catch {
-      return 280;
+      return 420;
     }
   });
   const [pane, setPane] = useState<DesignPane>("column");
@@ -87,11 +87,11 @@ export function TableDesigner(props: {
 
   useEffect(() => {
     try {
-      localStorage.setItem("dbmanager.tableDesign.gridHeight", String(gridHeight));
+      localStorage.setItem("dbmanager.tableDesign.sidebarWidth", String(sidebarWidth));
     } catch {
       // Resizing remains available when local storage is unavailable.
     }
-  }, [gridHeight]);
+  }, [sidebarWidth]);
 
   useEffect(() => {
     const base = engineTypes(props.engine);
@@ -345,9 +345,11 @@ export function TableDesigner(props: {
 
   function startSplit(event: ReactMouseEvent) {
     event.preventDefault();
-    const startY = event.clientY;
-    const startH = gridHeight;
-    const move = (moveEvent: MouseEvent) => setGridHeight(Math.max(120, Math.min(560, startH + moveEvent.clientY - startY)));
+    const startX = event.clientX;
+    const sidebar = event.currentTarget.nextElementSibling;
+    const startWidth = sidebar?.getBoundingClientRect().width ?? sidebarWidth;
+    const move = (moveEvent: MouseEvent) =>
+      setSidebarWidth(Math.max(280, Math.min(720, startWidth + startX - moveEvent.clientX)));
     const up = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
@@ -513,7 +515,7 @@ export function TableDesigner(props: {
       <div className="td-workspace">
       <div className="td-main">
       <fieldset className="td-fields" disabled={busy}>
-      <div className="td-grid" style={{ height: gridHeight }} aria-label="Table columns">
+      <div className="td-grid" aria-label="Table columns">
         <table className="td-table">
           <thead>
             <tr>
@@ -609,8 +611,8 @@ export function TableDesigner(props: {
           </tbody>
         </table>
       </div>
-      <div className="splitter-h" onMouseDown={startSplit} />
-      <div className="td-props">
+      <div className="splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize table properties" onMouseDown={startSplit} />
+      <div className="td-props" style={{ width: sidebarWidth }}>
         <div className="td-tabs">
           <button type="button" className={pane === "column" ? "active" : ""} onClick={() => setPane("column")}>
             <TableIcon size={14} />

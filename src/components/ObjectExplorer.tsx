@@ -53,7 +53,7 @@ type Props = {
   onSelectTop: (connectionId: string, database: string, sql: string, title?: string) => void;
   onSelectContext: (connectionId: string, database: string) => void;
   onRenameDatabase: (connectionId: string, database: string) => void;
-  onRenameTable: (connectionId: string, database: string, schema: string, name: string) => void;
+  onRenameObject: (connectionId: string, database: string, object: DbObject) => void;
   onCreateDatabase: (connectionId: string) => void;
   onFullBackup: (connectionId: string, database: string) => void;
   onDesignTable: (connectionId: string, database: string, schema: string, name: string) => void;
@@ -79,6 +79,47 @@ type MenuState = {
   items: Array<{ label: string; icon: ReactNode; action: () => void }>;
 };
 
+export type ObjectActions = Pick<Props,
+  "onNewQuery" | "onSelectTop" | "onDesignTable" | "onRenameObject" | "onScriptRoutine" | "onGenerateScript"
+>;
+
+export function objectMenu(
+  connection: Connection, database: string, folder: ObjectFolder, object: DbObject, actions: ObjectActions,
+): MenuState["items"] {
+  const { id, engine } = connection;
+  const { schema, name } = object;
+  const routine = folder === "procedure" || folder === "function";
+  const script = (mode: "create" | "insert" | "both" | "schema") =>
+    actions.onGenerateScript(id, database, object, mode);
+  const items: MenuState["items"] = [];
+  if (folder === "table") {
+    items.push({ label: "Design", icon: <DesignIcon />, action: () => actions.onDesignTable(id, database, schema, name) });
+  }
+  items.push({
+    label: "Edit / Script as CREATE", icon: <ScriptIcon />,
+    action: () => routine ? actions.onScriptRoutine(id, database, object) : script("create"),
+  });
+  if (!routine || engine === "mssql" || (folder === "procedure" && engine === "postgres")) {
+    items.push({ label: "Rename", icon: <RenameIcon />, action: () => actions.onRenameObject(id, database, object) });
+  }
+  if (!routine) {
+    items.push({
+      label: engine === "mssql" ? "Select Top 1000 Rows" : "Select First 1000 Rows",
+      icon: <SelectRowsIcon />,
+      action: () => actions.onSelectTop(id, database, selectTopSql(engine, schema, name), objectTabTitle(engine, schema, name)),
+    });
+  }
+  if (folder === "table") {
+    items.push(
+      { label: "Script as INSERT", icon: <InsertIcon />, action: () => script("insert") },
+      { label: "Script as CREATE and INSERT", icon: <ScriptBothIcon />, action: () => script("both") },
+      { label: "Generate Script...", icon: <ScriptIcon />, action: () => script("schema") },
+    );
+  }
+  items.push({ label: "New Query", icon: <NewQueryIcon />, action: () => actions.onNewQuery(id, database) });
+  return items;
+}
+
 export function ObjectExplorer({
   width,
   connections,
@@ -92,7 +133,7 @@ export function ObjectExplorer({
   onSelectTop,
   onSelectContext,
   onRenameDatabase,
-  onRenameTable,
+  onRenameObject,
   onCreateDatabase,
   onFullBackup,
   onDesignTable,
@@ -246,7 +287,9 @@ export function ObjectExplorer({
     setColumns({});
     for (const connection of connectionsRef.current) {
       for (const database of connection.databases) {
-        if (expandedRef.current.has(`db:${connection.id}:${database}`)) {
+        const details = shownFolder.current;
+        if (expandedRef.current.has(`db:${connection.id}:${database}`) ||
+            (details?.connectionId === connection.id && details.database === database)) {
           void loadObjects(connection, database, true);
         }
       }
@@ -431,63 +474,9 @@ export function ObjectExplorer({
       ]);
     } else if (item.kind.type === "object") {
       const { connection, database, object, folder } = item.kind;
-      const routine = folder === "procedure" || folder === "function";
-      const topLabel = connection.engine === "mssql" ? "Select Top 1000 Rows" : "Select First 1000 Rows";
-      if (routine) {
-        openMenu(event, [
-          { label: "Edit / Script as CREATE", icon: <ScriptIcon />, action: () => onScriptRoutine(connection.id, database, object) },
-          { label: "Rename", icon: <RenameIcon />, action: () => onRenameTable(connection.id, database, object.schema, object.name) },
-          { label: "New Query", icon: <NewQueryIcon />, action: () => onNewQuery(connection.id, database) },
-        ]);
-        return;
-      }
-      if (folder === "view") {
-        openMenu(event, [
-          {
-            label: topLabel,
-            icon: <SelectRowsIcon />,
-            action: () =>
-              onSelectTop(
-                connection.id,
-                database,
-                selectTopSql(connection.engine, object.schema, object.name),
-                objectTabTitle(connection.engine, object.schema, object.name),
-              ),
-          },
-          { label: "Edit / Script as CREATE", icon: <ScriptIcon />, action: () => onGenerateScript(connection.id, database, object, "create") },
-          { label: "Rename", icon: <RenameIcon />, action: () => onRenameTable(connection.id, database, object.schema, object.name) },
-          { label: "New Query", icon: <NewQueryIcon />, action: () => onNewQuery(connection.id, database) },
-        ]);
-        return;
-      }
-      openMenu(event, [
-        { label: "Design", icon: <DesignIcon />, action: () => onDesignTable(connection.id, database, object.schema, object.name) },
-        { label: "Edit / Script as CREATE", icon: <ScriptIcon />, action: () => onGenerateScript(connection.id, database, object, "create") },
-        { label: "Rename", icon: <RenameIcon />, action: () => onRenameTable(connection.id, database, object.schema, object.name) },
-        {
-          label: topLabel,
-          icon: <SelectRowsIcon />,
-          action: () =>
-            onSelectTop(
-              connection.id,
-              database,
-              selectTopSql(connection.engine, object.schema, object.name),
-              objectTabTitle(connection.engine, object.schema, object.name),
-            ),
-        },
-        { label: "Script as INSERT", icon: <InsertIcon />, action: () => onGenerateScript(connection.id, database, object, "insert") },
-        {
-          label: "Script as CREATE and INSERT",
-          icon: <ScriptBothIcon />,
-          action: () => onGenerateScript(connection.id, database, object, "both"),
-        },
-        {
-          label: "Generate Script...",
-          icon: <ScriptIcon />,
-          action: () => onGenerateScript(connection.id, database, object, "schema"),
-        },
-        { label: "New Query", icon: <NewQueryIcon />, action: () => onNewQuery(connection.id, database) },
-      ]);
+      openMenu(event, objectMenu(connection, database, folder, object, {
+        onNewQuery, onSelectTop, onDesignTable, onRenameObject, onScriptRoutine, onGenerateScript,
+      }));
     }
   }
 
@@ -517,7 +506,7 @@ export function ObjectExplorer({
   return (
     <aside className="explorer" style={{ width }}>
       <div className="explorer-caption">
-        <span>Object Explorer</span>
+        <span>Connections</span>
         <div className="explorer-tools">
           <button title="Connect" onClick={onConnect}>
             <PlugIcon />
@@ -534,6 +523,7 @@ export function ObjectExplorer({
           </button>
         </div>
       </div>
+      <div className="servers-heading">Servers</div>
       <input
         className="explorer-filter"
         placeholder="Search tables and procedures"
@@ -551,7 +541,7 @@ export function ObjectExplorer({
         }}
       >
         {connections.length === 0 ? (
-          <div className="tree-muted">No servers connected. Click Connect.</div>
+          <button className="add-server" onClick={onConnect}>Add Connection</button>
         ) : (
           <div className="tree-canvas" style={{ height: rows.length * TREE_ROW }}>
             <div className="tree-window" style={{ top: start * TREE_ROW }}>

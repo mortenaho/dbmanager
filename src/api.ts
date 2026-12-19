@@ -50,7 +50,7 @@ export function createDatabase(connectionId: string, name: string, collation?: s
 
 export function renameObject(
   connectionId: string,
-  kind: "database" | "table",
+  kind: "database" | "table" | "procedure",
   database: string,
   schema: string,
   name: string,

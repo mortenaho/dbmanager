@@ -33,7 +33,6 @@ import { TableDesigner } from "./components/TableDesigner";
 import { HelpDialog } from "./components/HelpDialog";
 import { HistoryDialog } from "./components/HistoryDialog";
 import {
-  AskIcon,
   BackupIcon,
   CheckIcon,
   CloseAllIcon,
@@ -61,7 +60,7 @@ import {
   SunIcon,
 } from "./components/Icons";
 import { CreateDatabaseDialog } from "./components/CreateDatabaseDialog";
-import { ObjectExplorer } from "./components/ObjectExplorer";
+import { ObjectExplorer, type ObjectActions } from "./components/ObjectExplorer";
 import { FullBackupDialog } from "./components/FullBackupDialog";
 import { RenameDialog } from "./components/RenameDialog";
 import { ScriptDialog, type ScriptGenerateOptions, type ScriptPreset } from "./components/ScriptDialog";
@@ -109,7 +108,7 @@ type TableDesignDoc = {
 
 type RenameTarget =
   | { kind: "database"; connectionId: string; database: string }
-  | { kind: "table"; connectionId: string; database: string; schema: string; name: string };
+  | { kind: "table" | "procedure"; objectKind: string; connectionId: string; database: string; schema: string; name: string };
 
 export default function App() {
   const [connections, setConnections] = useState<Connection[]>([]);
@@ -674,12 +673,18 @@ export default function App() {
   }
 
   async function applyRename(target: RenameTarget, newName: string) {
+    if (target.kind === "table" && target.objectKind === "table" && tableDesigns.some(doc =>
+      doc.connectionId === target.connectionId && doc.database === target.database &&
+      doc.schema === target.schema && doc.name === target.name
+    )) {
+      throw new Error("Close the table designer for this table before renaming it.");
+    }
     const message = await renameObject(
       target.connectionId,
       target.kind,
       target.database,
-      target.kind === "table" ? target.schema : "",
-      target.kind === "table" ? target.name : target.database,
+      target.kind !== "database" ? target.schema : "",
+      target.kind !== "database" ? target.name : target.database,
       newName,
     );
     if (target.kind === "database") {
@@ -705,6 +710,12 @@ export default function App() {
           ? { ...current, database: newName }
           : current,
       );
+    } else {
+      setDetails(current => current && current.connection.id === target.connectionId &&
+        current.database === target.database && current.folder === target.objectKind
+        ? { ...current, objects: current.objects.map(item =>
+            item.schema === target.schema && item.name === target.name ? { ...item, name: newName } : item) }
+        : current);
     }
     setExplorerReload((value) => value + 1);
     setRename(null);
@@ -1175,6 +1186,18 @@ export default function App() {
     const frame = requestAnimationFrame(() => editors.current.get(activeTabId)?.focus());
     return () => cancelAnimationFrame(frame);
   }, [activeTabId, editorLocked]);
+  const objectActions: ObjectActions = {
+    onNewQuery: newQuery,
+    onSelectTop: openTab,
+    onDesignTable: openTableDesign,
+    onScriptRoutine: openRoutine,
+    onGenerateScript: runGenerate,
+    onRenameObject: (connectionId, database, object) => setRename({
+      kind: object.kind === "procedure" ? "procedure" : "table", objectKind: object.kind,
+      connectionId, database, schema: object.schema, name: object.name,
+    }),
+  };
+
   const activeTableDesign = tableDesigns.find((doc) => doc.id === tableDesignId) ?? null;
 
   return (
@@ -1386,93 +1409,27 @@ export default function App() {
         />
       </div>
 
-      <div className="toolbar">
-        <button className="tool" title="Connect" onClick={() => openConnect()}>
-          <PlugIcon />
-        </button>
-        <button className="tool" title="New Query (Ctrl+N)" onClick={() => newQuery()}>
-          <NewQueryIcon />
-        </button>
-        <span className="tool-sep" />
-        {activeTab?.running ? (
-          <button className="tool stop" title="Cancel executing query (Esc)" disabled={editorLocked} onMouseDown={(event) => event.preventDefault()} onClick={() => void cancelQuery()}>
-            <StopIcon />
-            <span>Cancel</span>
-          </button>
-        ) : (
-          <button className="tool primary" title="Execute (F5). Runs the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab} onMouseDown={(event) => event.preventDefault()} onClick={() => void runQuery()}>
-            <PlayIcon />
-            <span>Execute</span>
-          </button>
-        )}
-        <button className="tool" title="Parse (Ctrl+F5). Checks the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || activeTab.running} onMouseDown={(event) => event.preventDefault()} onClick={() => void parseQuery()}>
-          <CheckIcon />
-        </button>
-        <button className="tool" title="Format SQL (Shift+Alt+F)" disabled={editorLocked || !activeTab} onClick={() => formatQuery()}>
-          <FormatIcon />
-        </button>
-        <button
-          className={askOpen ? "tool on" : "tool"}
-          title="AI"
-          aria-expanded={askOpen}
-          onClick={() => setAskOpen((open) => !open)}
-        >
-          <AskIcon />
-          <span>AI</span>
-        </button>
-        <span className="tool-sep" />
-        <select
-          className="conn-select"
-          value={detailsConnection ? detailsConnection.id : activeTab?.connectionId ?? ""}
-          disabled={!activeTab && !detailsConnection}
-          onChange={(event) => {
-            if (!activeTab) return;
-            const connection = connections.find((item) => item.id === event.target.value);
-            patchTab(activeTab.id, {
-              connectionId: connection?.id ?? null,
-              database: connection?.database ?? "",
-            });
-          }}
-        >
-          <option value="">Not connected</option>
-          {connections.map((connection) => (
-            <option key={connection.id} value={connection.id}>
-              {connection.name} ({engineLabel(connection.engine)})
-            </option>
-          ))}
-        </select>
-        <select
-          className="db-select"
-          value={barDatabase}
-          disabled={!barConnection}
-          onChange={(event) => activeTab && !editorLocked && patchTab(activeTab.id, { database: event.target.value })}
-        >
-          {(barConnection?.databases ?? []).map((database) => (
-            <option key={database} value={database}>
-              {database}
-            </option>
-          ))}
-          {barDatabase && !barConnection?.databases.includes(barDatabase) ? (
-            <option value={barDatabase}>{barDatabase}</option>
-          ) : null}
-        </select>
-        <span className="spacer" />
-        <button
-          className="tool"
-          title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-          aria-pressed={theme === "dark"}
-          onClick={toggleTheme}
-        >
-          {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-        </button>
-        <span className="server-chip">
-          {barConnection
-            ? `${barConnection.username}@${barConnection.host},${barConnection.port}`
-            : "Disconnected"}
-        </span>
-      </div>
-
       <div className="workspace">
+        <nav className="activity" aria-label="Activity bar">
+          <button title="Connections" aria-pressed={showExplorer} onClick={() => setShowExplorer(value => !value)}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>
+          </button>
+          <button title="New Query (Ctrl+N)" onClick={() => newQuery()}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2H5v20h14V7l-5-5v5h5M9 14h6m-3-3v6" /></svg>
+          </button>
+          <button title="Open SQL File" onClick={() => void openScriptFile()}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 19V5h7l2 2h8v3M3 19l2-9h17l-2 9H3Z" /></svg>
+          </button>
+          <button title="Query History" onClick={() => setHistoryOpen(true)}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 1 7M12 7v5l4 2" /></svg>
+          </button>
+          <button title="AI" aria-pressed={askOpen} onClick={() => setAskOpen(value => !value)}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4Q11 12 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4ZM19 2v6m-3-3h6" /></svg>
+          </button>
+          <button title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} onClick={toggleTheme}>
+            {theme === "dark" ? <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></svg> : <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 14A9 9 0 1 1 10 3a9 9 0 0 0 11 11Z" /></svg>}
+          </button>
+        </nav>
         {showExplorer ? (
           <>
             <ObjectExplorer
@@ -1484,8 +1441,7 @@ export default function App() {
               onConnect={() => openConnect()}
               onDisconnect={(id) => void disconnect(id)}
               onRefresh={(id) => void refreshConnection(id)}
-              onNewQuery={(connectionId, database) => newQuery(connectionId, database)}
-              onSelectTop={(connectionId, database, sql, title) => openTab(connectionId, database, sql, title)}
+              {...objectActions}
               onSelectContext={(connectionId, database) =>
                 setContext((current) =>
                   current?.connectionId === connectionId && current.database === database
@@ -1496,16 +1452,8 @@ export default function App() {
               onRenameDatabase={(connectionId, database) =>
                 setRename({ kind: "database", connectionId, database })
               }
-              onRenameTable={(connectionId, database, schema, name) =>
-                setRename({ kind: "table", connectionId, database, schema, name })
-              }
               onCreateDatabase={(connectionId) => setCreateDbId(connectionId)}
-              onDesignTable={(connectionId, database, schema, name) => openTableDesign(connectionId, database, schema, name)}
               onFullBackup={(connectionId, database) => setFullBackupTarget({ connectionId, database })}
-              onScriptRoutine={(connectionId, database, object) => void openRoutine(connectionId, database, object)}
-              onGenerateScript={(connectionId, database, object, mode) =>
-                void runGenerate(connectionId, database, object, mode)
-              }
               onShowDetails={(target, activate = true) => {
                 if (!activate) {
                   setDetails((current) => current ? target : null);
@@ -1522,45 +1470,35 @@ export default function App() {
         ) : null}
         <section className="document">
           {tabs.length === 0 && !details && !designOpen && tableDesigns.length === 0 ? (
-            <div className="blank">
-              {connections.length === 0 ? (
-              <div className="blank-card">
-                <div className="blank-brand">
-                  <img className="app-logo" src="/logo.png" alt="" width={48} height={48} />
-                  <h1>DB Manager</h1>
-                </div>
-                <p>Connect to SQL Server, PostgreSQL, or MySQL, then write a query and press F5.</p>
-                <div className="blank-actions">
-                  {recent[0] ? (
-                    <button className="big" disabled={connectingId !== null} onClick={() => void quickConnect(recent[0])}>
-                      <ConnectIcon />
-                      <span>{connectingId === recent[0].id ? "Connecting..." : `Connect to ${recent[0].name}`}</span>
-                    </button>
-                  ) : (
-                    <button className="big" onClick={() => openConnect(null)}>
-                      <ConnectIcon />
-                      <span>Connect</span>
-                    </button>
-                  )}
-                  {recent.slice(1, 5).map((profile) => (
-                    <button key={profile.id} type="button" disabled={connectingId !== null} onClick={() => void quickConnect(profile)}>
-                      <span className="menu-label">
-                        <ConnectIcon />
-                        <span>{profile.name}</span>
-                      </span>
-                      <span className="meta">{engineLabel(profile.engine)}</span>
-                    </button>
-                  ))}
-                  {recent.length > 0 ? (
-                    <button className="quiet" type="button" onClick={() => openConnect(null)}>
-                      <PlugIcon />
-                      <span>New connection</span>
-                    </button>
-                  ) : null}
+            <>
+              <div className="doc-tabs"><div className="doc-tab active">Welcome</div></div>
+              <div className="welcome">
+                <h1>DB Manager</h1>
+                <div className="welcome-columns">
+                  <section>
+                    <h2>Start</h2>
+                    <button onClick={() => openConnect(null)}><PlugIcon />New connection</button>
+                    <button onClick={() => newQuery()}><NewQueryIcon />New query</button>
+                    <button onClick={() => void openScriptFile()}><OpenIcon />Open SQL file...</button>
+                    <h2>Recent connections</h2>
+                    {!recent.length && <p>No recent connections</p>}
+                    {recent.slice(0, 5).map(profile => (
+                      <button key={profile.id} disabled={connectingId !== null} onClick={() => void quickConnect(profile)}>
+                        <ConnectIcon />{connectingId === profile.id ? "Connecting..." : profile.name}
+                        <small>{engineLabel(profile.engine)}</small>
+                      </button>
+                    ))}
+                  </section>
+                  <section>
+                    <h2>Keyboard shortcuts</h2>
+                    <p>New query <kbd>Ctrl+N</kbd></p>
+                    <p>Run query <kbd>F5</kbd></p>
+                    <p>Parse query <kbd>Ctrl+F5</kbd></p>
+                    <p>Format SQL <kbd>Shift+Alt+F</kbd></p>
+                  </section>
                 </div>
               </div>
-              ) : null}
-            </div>
+            </>
           ) : (
             <>
               <div className="doc-tabs">
@@ -1740,6 +1678,63 @@ export default function App() {
                   </div>
                 ))}
               </div>
+              {!editorLocked && (
+                <div className="toolbar">
+                  {activeTab?.running ? (
+                    <button className="tool stop" title="Cancel executing query (Esc)" disabled={editorLocked} onMouseDown={(event) => event.preventDefault()} onClick={() => void cancelQuery()}>
+                      <StopIcon />
+                      <span>Cancel</span>
+                    </button>
+                  ) : (
+                    <button className="tool primary" title="Execute (F5). Runs the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab} onMouseDown={(event) => event.preventDefault()} onClick={() => void runQuery()}>
+                      <PlayIcon />
+                      <span>Run</span>
+                    </button>
+                  )}
+                  <button className="tool" title="Parse (Ctrl+F5). Checks the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || activeTab.running} onMouseDown={(event) => event.preventDefault()} onClick={() => void parseQuery()}>
+                    <CheckIcon />
+                  </button>
+                  <button className="tool" title="Format SQL (Shift+Alt+F)" disabled={editorLocked || !activeTab} onClick={() => formatQuery()}>
+                    <FormatIcon />
+                  </button>
+                  <span className="tool-sep" />
+                  <select
+                    className="conn-select"
+                    value={detailsConnection ? detailsConnection.id : activeTab?.connectionId ?? ""}
+                    disabled={!activeTab && !detailsConnection}
+                    onChange={(event) => {
+                      if (!activeTab) return;
+                      const connection = connections.find((item) => item.id === event.target.value);
+                      patchTab(activeTab.id, {
+                        connectionId: connection?.id ?? null,
+                        database: connection?.database ?? "",
+                      });
+                    }}
+                  >
+                    <option value="">Not connected</option>
+                    {connections.map((connection) => (
+                      <option key={connection.id} value={connection.id}>
+                        {connection.name} ({engineLabel(connection.engine)})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="db-select"
+                    value={barDatabase}
+                    disabled={!barConnection}
+                    onChange={(event) => activeTab && !editorLocked && patchTab(activeTab.id, { database: event.target.value })}
+                  >
+                    {(barConnection?.databases ?? []).map((database) => (
+                      <option key={database} value={database}>
+                        {database}
+                      </option>
+                    ))}
+                    {barDatabase && !barConnection?.databases.includes(barDatabase) ? (
+                      <option value={barDatabase}>{barDatabase}</option>
+                    ) : null}
+                  </select>
+                </div>
+              )}
               {tableDesigns.map((doc) => (
                 <div key={doc.id} style={{ display: doc.id === tableDesignId ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0 }}>
                 <TableDesigner
@@ -1780,7 +1775,10 @@ export default function App() {
                   }}
                 />
               ) : details && detailsActive ? (
-                <DetailsPane target={details} />
+                <DetailsPane
+                  target={details}
+                  actions={objectActions}
+                />
               ) : (
               <div className="editor-wrap">
                 {tabs.map((tab) => (
@@ -1979,7 +1977,7 @@ export default function App() {
       ) : null}
       {rename ? (
         <RenameDialog
-          title={rename.kind === "database" ? "Rename Database" : "Rename"}
+          title={rename.kind === "database" ? "Rename Database" : rename.kind === "procedure" ? "Rename Stored Procedure" : rename.objectKind === "table" ? "Rename Table" : "Rename"}
           label="New name"
           current={rename.kind === "database" ? rename.database : rename.name}
           onCancel={() => setRename(null)}
