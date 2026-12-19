@@ -141,3 +141,22 @@
   .td-tabs button svg { display: none; }
   .td-props .td-tabs button { font-size: 11px; padding-inline: 3px; }
 }
+
+.drop-dialog .dialog-body { overflow-wrap: anywhere; }
+.drop-dialog .dialog-body strong { font: 600 15px var(--mono); user-select: text; }
+.drop-dialog input { width: 100%; margin-top: 6px; padding: 6px; }
+.drop-dialog .danger:not(:disabled) { background: #b4232c; border-color: #9c202a; color: white; }
+.dialog.studio-about { width: min(440px, 94vw); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.studio-about header, .about-engines, .about-engines span { display: flex; align-items: center; gap: 12px; }
+.studio-about header { padding: 20px 22px; background: var(--studio-rail); }
+.studio-about small { color: var(--studio-link); font-weight: 600; letter-spacing: 1px; }
+.studio-about h2 { margin: 0; font-size: 24px; font-weight: 600; }
+.studio-about header button { margin-left: auto; align-self: flex-start; background: none; border: 0; color: inherit; font-size: 20px; cursor: pointer; }
+.about-engines { justify-content: space-between; padding: 14px 22px; border-bottom: 1px solid var(--studio-line); }
+.about-engines span { gap: 6px; }
+.studio-about dl { display: grid; grid-template-columns: 1fr auto; gap: 12px; margin: 18px 22px 10px; }
+.studio-about dd { margin: 0; text-align: right; font: 600 14px var(--mono); }
+.about-update { margin: 0 22px 18px; color: var(--studio-link); user-select: text; }
+.studio-about .dialog-actions { justify-content: space-between; background: var(--studio-side); }
+.studio-about .dialog-actions a { display: flex; align-items: center; background: #006ab1; color: white; padding: 0 14px; border-radius: 3px; text-decoration: none; }
+.studio-about .dialog-actions a:hover { background: #00568f; }

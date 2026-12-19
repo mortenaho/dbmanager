@@ -166,3 +166,18 @@ test("MySQL reordering validates metadata and handles escaped identifiers and co
   assert.throws(() => reorderMysqlColumns("db", "t", ["c", "c"], create), /Table columns changed/);
   assert.throws(() => reorderMysqlColumns("db", "t", ["c"], ""), /definitions could not be read/);
 });
+const { dropObjectSql } = load(resolve(root, "src/types.ts"));
+test("drop statements qualify and escape table and procedure identifiers", () => {
+  const table = { kind: "table", schema: "Ex]am", name: "Qu]iz" };
+  assert.equal(dropObjectSql("mssql", "Academy", table), "DROP TABLE [Ex]]am].[Qu]]iz];");
+  const procedure = { kind: "procedure", schema: "public", name: 'Get"Quiz' };
+  assert.equal(dropObjectSql("postgres", "Academy", procedure), 'DROP PROCEDURE "public"."Get""Quiz";');
+  assert.equal(dropObjectSql("mysql", "A`B", procedure), 'DROP PROCEDURE `A``B`.`Get"Quiz`;');
+  assert.equal(dropObjectSql("mssql", "Academy", procedure), 'DROP PROCEDURE [public].[Get"Quiz];');
+});
+test("drop rejects unsupported kinds and ambiguous targets", () => {
+  const object = { kind: "table", schema: "dbo", name: "Quiz" };
+  for (const change of [{ kind: "view" }, { schema: "" }, { name: "Quiz\nGO\n" }]) {
+    assert.throws(() => dropObjectSql("mssql", "Academy", { ...object, ...change }));
+  }
+});

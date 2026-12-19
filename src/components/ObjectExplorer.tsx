@@ -14,6 +14,7 @@ import {
   BackupIcon,
   ColumnIcon,
   DatabaseIcon,
+  DeleteIcon,
   DesignIcon,
   DisconnectIcon,
   FolderIcon,
@@ -53,6 +54,7 @@ type Props = {
   onSelectTop: (connectionId: string, database: string, sql: string, title?: string) => void;
   onSelectContext: (connectionId: string, database: string) => void;
   onRenameDatabase: (connectionId: string, database: string) => void;
+  onDropObject: (connection: Connection, database: string, object: DbObject) => void;
   onRenameObject: (connectionId: string, database: string, object: DbObject) => void;
   onCreateDatabase: (connectionId: string) => void;
   onFullBackup: (connectionId: string, database: string) => void;
@@ -80,7 +82,7 @@ type MenuState = {
 };
 
 export type ObjectActions = Pick<Props,
-  "onNewQuery" | "onSelectTop" | "onDesignTable" | "onRenameObject" | "onScriptRoutine" | "onGenerateScript"
+  "onNewQuery" | "onSelectTop" | "onDesignTable" | "onRenameObject" | "onDropObject" | "onScriptRoutine" | "onGenerateScript"
 >;
 
 export function objectMenu(
@@ -117,6 +119,13 @@ export function objectMenu(
     );
   }
   items.push({ label: "New Query", icon: <NewQueryIcon />, action: () => actions.onNewQuery(id, database) });
+  if ((folder === "table" || folder === "procedure") && object.kind === folder) {
+    items.push({
+      label: folder === "table" ? "Delete Table..." : "Delete Stored Procedure...",
+      icon: <DeleteIcon />,
+      action: () => actions.onDropObject(connection, database, object),
+    });
+  }
   return items;
 }
 
@@ -134,6 +143,7 @@ export function ObjectExplorer({
   onSelectContext,
   onRenameDatabase,
   onRenameObject,
+  onDropObject,
   onCreateDatabase,
   onFullBackup,
   onDesignTable,
@@ -475,7 +485,7 @@ export function ObjectExplorer({
     } else if (item.kind.type === "object") {
       const { connection, database, object, folder } = item.kind;
       openMenu(event, objectMenu(connection, database, folder, object, {
-        onNewQuery, onSelectTop, onDesignTable, onRenameObject, onScriptRoutine, onGenerateScript,
+        onNewQuery, onSelectTop, onDesignTable, onRenameObject, onDropObject, onScriptRoutine, onGenerateScript,
       }));
     }
   }

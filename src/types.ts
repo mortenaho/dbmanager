@@ -202,3 +202,14 @@ export function errorText(error: unknown): string {
   }
   return String(error);
 }
+
+export function dropObjectSql(engine: EngineKind, database: string, object: DbObject): string {
+  const { kind, name, schema } = object;
+  if (kind !== "table" && kind !== "procedure") throw new Error("Unsupported object type.");
+  const namespace = engine === "mysql" ? database : schema;
+  if ([database, namespace, name].some(value => !value || value !== value.trim() || /[\r\n\0]/.test(value))) {
+    throw new Error("Invalid database, schema or object name.");
+  }
+  const qualified = [namespace, name].map(part => quoteIdent(engine, part)).join(".");
+  return `DROP ${kind === "table" ? "TABLE" : "PROCEDURE"} ${qualified};`;
+}

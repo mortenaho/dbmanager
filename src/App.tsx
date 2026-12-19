@@ -62,6 +62,8 @@ import {
 import { CreateDatabaseDialog } from "./components/CreateDatabaseDialog";
 import { ObjectExplorer, type ObjectActions } from "./components/ObjectExplorer";
 import { FullBackupDialog } from "./components/FullBackupDialog";
+import { DropObjectDialog, type DropTarget } from "./components/DropObjectDialog";
+import { AboutDialog } from "./components/AboutDialog";
 import { RenameDialog } from "./components/RenameDialog";
 import { ScriptDialog, type ScriptGenerateOptions, type ScriptPreset } from "./components/ScriptDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -143,6 +145,7 @@ export default function App() {
   const [filter, setFilter] = useState("");
   const [context, setContext] = useState<{ connectionId: string; database: string } | null>(null);
   const [fullBackupTarget, setFullBackupTarget] = useState<{ connectionId: string; database: string } | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [rename, setRename] = useState<RenameTarget | null>(null);
   const [createDbId, setCreateDbId] = useState<string | null>(null);
   const [scriptJob, setScriptJob] = useState<{
@@ -229,6 +232,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (dropTarget) return;
       if (event.key === "Escape") {
         if (settingsOpen) setSettingsOpen(false);
         else if (helpOpen) setHelpOpen(false);
@@ -278,7 +282,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [connectOpen, aboutOpen, helpOpen, createDbId, rename, scriptJob, historyOpen, settingsOpen]);
+  }, [connectOpen, aboutOpen, helpOpen, createDbId, dropTarget, rename, scriptJob, historyOpen, settingsOpen]);
 
   useEffect(() => {
     const isScriptPath = (path: string) => /\.(sql|txt|pgsql|mysql|mssql)$/i.test(path);
@@ -1192,6 +1196,7 @@ export default function App() {
     onDesignTable: openTableDesign,
     onScriptRoutine: openRoutine,
     onGenerateScript: runGenerate,
+    onDropObject: (connection, database, object) => setDropTarget({ connection, database, object }),
     onRenameObject: (connectionId, database, object) => setRename({
       kind: object.kind === "procedure" ? "procedure" : "table", objectKind: object.kind,
       connectionId, database, schema: object.schema, name: object.name,
@@ -1975,6 +1980,30 @@ export default function App() {
           onCancel={() => setFullBackupTarget(null)}
           onCompleted={(path) => { setFullBackupTarget(null); showNotice(`Full backup saved on SQL Server: ${path}`); }} />
       ) : null}
+      {dropTarget && (
+        <DropObjectDialog
+          target={dropTarget}
+          onCancel={() => setDropTarget(null)}
+          onConfirm={async (sql) => {
+            const { connection, database, object } = dropTarget;
+            if (object.kind === "table" && tableDesigns.some(doc =>
+              doc.connectionId === connection.id && doc.database === database &&
+              doc.schema === object.schema && doc.name === object.name
+            )) throw new Error("Close this table's designer before deleting it.");
+            const response = await executeSql(connection.id, database, sql);
+            const problem = response.messages.find(message => message.level === "error" || message.level === "warn");
+            if (problem) throw new Error(problem.text);
+            setDetails(current => current && current.connection.id === connection.id &&
+              current.database === database && current.folder === object.kind
+              ? { ...current, objects: current.objects.filter(item =>
+                  item.schema !== object.schema || item.name !== object.name) }
+              : current);
+            setExplorerReload(value => value + 1);
+            setDropTarget(null);
+            showNotice(`Deleted ${object.name} from ${database}.`);
+          }}
+        />
+      )}
       {rename ? (
         <RenameDialog
           title={rename.kind === "database" ? "Rename Database" : rename.kind === "procedure" ? "Rename Stored Procedure" : rename.objectKind === "table" ? "Rename Table" : "Rename"}
@@ -2027,36 +2056,8 @@ export default function App() {
         />
       ) : null}
       {helpOpen ? <HelpDialog onClose={() => setHelpOpen(false)} /> : null}
-      {aboutOpen ? (
-        <div className="overlay" onMouseDown={() => setAboutOpen(false)}>
-          <div className="dialog small" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="dialog-title">About DB Manager</div>
-            <div className="dialog-body about">
-              <img className="app-logo" src="/logo.png" alt="" width={48} height={48} />
-              <p className="about-brand">MoriX</p>
-              <h2>DB Manager</h2>
-              <p>A desktop SQL studio for SQL Server, PostgreSQL, and MySQL.</p>
-              <p className="about-company">DB Manager is a product of MoriX.</p>
-            </div>
-            <div className="dialog-actions">
-              <button
-                type="button"
-                onClick={() => {
-                  setAboutOpen(false);
-                  setHelpOpen(true);
-                }}
-              >
-                <KeyboardIcon />
-                Shortcuts
-              </button>
-              <span className="spacer" />
-              <button className="default" onClick={() => setAboutOpen(false)}>
-                OK
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)}
+        onHelp={() => { setAboutOpen(false); setHelpOpen(true); }} />}
       {tabMenu ? (
         <div
           className="context-menu"
