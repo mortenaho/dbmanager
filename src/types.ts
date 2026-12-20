@@ -152,7 +152,10 @@ export type AskReply = {
 };
 
 export type QueryTab = {
-  savedSql: string;
+  savedSql: string | null;
+  filePath?: string;
+  previousTarget?: string;
+  pinned?: boolean;
   id: string;
   title: string;
   sql: string;
