@@ -1013,11 +1013,15 @@ pub async fn execute_on(
                 return Err("Connection is closed.".into());
             }
         };
-        match apply(conn, outcome) {
-            Ok(response) => return Ok(response),
-            Err(error) if attempt == 0 && mark_for_reconnect(conn, &error) => continue,
-            Err(error) => return Err(error),
-        }
+        // The server may have applied the statement before a transport failure.
+        // Reconnect on the next explicit request, never replay a submitted batch.
+        return apply(conn, outcome).map_err(|error| {
+            if mark_for_reconnect(conn, &error) {
+                format!("Connection lost. Execution outcome unknown. Verify before retrying. {error}")
+            } else {
+                error
+            }
+        });
     }
     Err("Connection is closed.".into())
 }

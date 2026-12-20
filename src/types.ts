@@ -1,22 +1,31 @@
 export type EngineKind = "mssql" | "postgres" | "mysql";
 
+export const environments = ["Unspecified", "Development", "Test", "Staging", "Production"] as const;
+export type Environment = typeof environments[number];
 export type Profile = {
+  folder?: string;
+  pinnedAt?: number | null;
+  favorite?: boolean;
+  environment?: Environment;
+  readOnly?: boolean;
   id: string;
   name: string;
   engine: EngineKind;
   host: string;
   port: number;
   username: string;
-  password: string;
   windowsAuth?: boolean;
   database: string;
   trustCert: boolean;
   encrypt: boolean;
   ssl: boolean;
   rememberPassword: boolean;
+  lastConnectedAt?: string | null;
 };
 
 export type ConnectPayload = {
+  readOnly?: boolean;
+  savedProfileId?: string;
   engine: EngineKind;
   name: string;
   host: string;
@@ -31,6 +40,10 @@ export type ConnectPayload = {
 };
 
 export type Connection = {
+  environment?: Environment;
+  readOnly?: boolean;
+  offline?: boolean;
+  connectionError?: string;
   id: string;
   name: string;
   engine: EngineKind;
@@ -139,6 +152,7 @@ export type AskReply = {
 };
 
 export type QueryTab = {
+  savedSql: string;
   id: string;
   title: string;
   sql: string;

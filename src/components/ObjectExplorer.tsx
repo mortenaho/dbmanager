@@ -126,7 +126,7 @@ export function objectMenu(
       action: () => actions.onDropObject(connection, database, object),
     });
   }
-  return items;
+  return connection.readOnly ? items.filter(item => item.label !== "Rename" && !item.label.startsWith("Delete ")) : items;
 }
 
 export function ObjectExplorer({
@@ -880,7 +880,10 @@ function TreeRow(props: {
         item.kind.connection.engine === "mysql" ? <MySqlLogo /> :
         <ServerIcon />
       ) : ICONS[item.icon]}
-      <span className="tree-label">{item.label}</span>
+      {item.kind.type === "server" && <small className="environment-tag" data-environment={item.kind.connection.environment}>
+        {item.kind.connection.environment || "Unspecified"}{item.kind.connection.readOnly && " / RO"}{item.kind.connection.offline && " / Offline"}
+      </small>}
+      <span className="tree-label" title={item.label}>{item.label}</span>
     </div>
   );
 }

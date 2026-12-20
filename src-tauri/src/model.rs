@@ -38,12 +38,23 @@ pub struct Credentials {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
+    #[serde(default)]
+    pub environment: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub pinned_at: Option<i64>,
     pub id: String,
     pub name: String,
     pub engine: EngineKind,
     pub host: String,
     pub port: u16,
     pub username: String,
+    #[serde(default, skip_serializing)]
     pub password: String,
     #[serde(default)]
     pub windows_auth: bool,
@@ -52,6 +63,8 @@ pub struct Profile {
     pub encrypt: bool,
     pub ssl: bool,
     pub remember_password: bool,
+    #[serde(default)]
+    pub last_connected_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

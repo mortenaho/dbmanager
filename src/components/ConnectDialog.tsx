@@ -1,20 +1,24 @@
 import { useEffect, useState } from "react";
-import { deleteProfile, loadProfiles, saveProfile } from "../api";
-import { defaultPort, engineLabel, errorText, type ConnectPayload, type EngineKind, type Profile } from "../types";
+import { deleteProfile, loadProfiles, organizeProfiles, testConnection } from "../api";
+import { defaultPort, engineLabel, environments, type Environment, errorText, type ConnectPayload, type EngineKind, type Profile } from "../types";
 import { ConnectIcon, DeleteIcon } from "./Icons";
 
 type Props = {
   selectedId?: string | null;
   initialError?: string;
+  onProfilesChanged: (profiles: Profile[]) => void;
   onCancel: () => void;
   onConnect: (payload: ConnectPayload, profile: Profile) => Promise<void>;
 };
 
 const engines: EngineKind[] = ["mssql", "postgres", "mysql"];
 
-function emptyForm(engine: EngineKind = "mssql"): ConnectPayload & { rememberPassword: boolean; name: string } {
+function emptyForm(engine: EngineKind = "mssql"): ConnectPayload & { rememberPassword: boolean; name: string; environment: Environment; folder: string } {
   return {
     engine,
+    folder: "",
+    environment: "Unspecified",
+    readOnly: false,
     name: "",
     host: "localhost",
     port: defaultPort(engine),
@@ -29,12 +33,15 @@ function emptyForm(engine: EngineKind = "mssql"): ConnectPayload & { rememberPas
   };
 }
 
-export function ConnectDialog({ selectedId, initialError = "", onCancel, onConnect }: Props) {
+export function ConnectDialog({ selectedId, initialError = "", onCancel, onConnect, onProfilesChanged }: Props) {
   const [form, setForm] = useState(emptyForm);
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [favoritesOnly, setFavoritesOnly] = useState(() => localStorage.getItem("dbm.favoritesOnly") === "1");
   const [profileId, setProfileId] = useState("");
   const [error, setError] = useState(initialError);
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<{ form: typeof form; success: boolean; message: string } | null>(null);
 
   useEffect(() => {
     let cancel = false;
@@ -88,11 +95,14 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
   function formFromProfile(profile: Profile) {
     return {
       engine: profile.engine,
+      environment: profile.environment || "Unspecified" as Environment,
+      folder: profile.folder || "",
+      readOnly: profile.readOnly ?? false,
       name: profile.name,
       host: profile.host,
       port: profile.port,
       username: profile.username,
-      password: profile.password,
+      password: "",
       windowsAuth: profile.windowsAuth ?? false,
       database: profile.database,
       trustCert: profile.trustCert,
@@ -104,46 +114,124 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
 
   async function removeProfile() {
     if (!profileId) return;
-    await deleteProfile(profileId);
-    setProfiles((current) => current.filter((item) => item.id !== profileId));
+    try {
+      await deleteProfile(profileId);
+    } catch (reason) {
+      setError(errorText(reason));
+      return;
+    }
+    const next = profiles.filter(item => item.id !== profileId);
+    setProfiles(next);
+    onProfilesChanged(next);
+    applyProfile("");
+  }
+
+  const chosen = profiles.find(p => p.id === profileId);
+  const folders = [...new Set(profiles.map(p => p.folder || "").filter(Boolean))].sort();
+  const ordered = profiles.filter(p => !favoritesOnly || p.favorite || p.id === profileId)
+    .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || (a.folder || "").localeCompare(b.folder || ""));
+
+  async function organize(changes: Profile[]) {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await organizeProfiles(changes);
+      setProfiles(next);
+      onProfilesChanged(next);
+      const updated = next.find(p => p.id === profileId);
+      if (updated && updated.folder !== chosen?.folder) update("folder", updated.folder || "");
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function duplicate() {
+    if (!chosen) return;
+    let suffix = 1;
+    let name = chosen.name + " (copy)";
+    while (profiles.some(p => p.folder === chosen.folder && p.name === name)) {
+      name = chosen.name + " (copy " + (++suffix) + ")";
+    }
     setProfileId("");
+    setForm({ ...formFromProfile(chosen), name, password: "", rememberPassword: false });
+    setError("");
+  }
+
+  const savedPassword = !form.windowsAuth && profiles.some(item => item.id === profileId && item.rememberPassword);
+
+  function connectionPayload(): ConnectPayload {
+    return {
+        readOnly: form.readOnly,
+        savedProfileId: savedPassword && !form.password ? profileId : undefined,
+        engine: form.engine,
+        name: form.name.trim() || `${form.host},${form.port}`,
+        host: form.host.trim(),
+        port: Number(form.port),
+        username: form.windowsAuth ? "" : form.username,
+        password: form.windowsAuth ? "" : form.password,
+        windowsAuth: form.engine === "mssql" && form.windowsAuth,
+        database: form.database.trim(),
+        trustCert: form.trustCert,
+        encrypt: form.encrypt,
+        ssl: form.ssl,
+      };
+  }
+
+  async function runTest() {
+    if (busy || testing) return;
+    const payload = connectionPayload();
+    const target = `${engineLabel(payload.engine)} · ${payload.host}:${payload.port}${payload.database ? "/" + payload.database : ""}`;
+    setError("");
+    setResult(null);
+    setTesting(true);
+    const started = performance.now();
+    const summary = () => `${target} · ${Math.round(performance.now() - started)} ms`;
+    try {
+      await testConnection(payload);
+      setResult({ form, success: true, message: `Connection successful · ${summary()}` });
+    } catch (reason) {
+      setResult({ form, success: false, message: `${summary()} — ${errorText(reason)}` });
+    } finally {
+      setTesting(false);
+    }
   }
 
   async function submit() {
+    if (busy || testing) return;
     setBusy(true);
+    setResult(null);
     setError("");
-    const payload: ConnectPayload = {
-      engine: form.engine,
-      name: form.name.trim() || `${form.host},${form.port}`,
-      host: form.host.trim(),
-      port: Number(form.port),
-      username: form.windowsAuth ? "" : form.username,
-      password: form.windowsAuth ? "" : form.password,
-      windowsAuth: form.engine === "mssql" && form.windowsAuth,
-      database: form.database.trim(),
-      trustCert: form.trustCert,
-      encrypt: form.encrypt,
-      ssl: form.ssl,
-    };
+    const payload = connectionPayload();
+    const { password, savedProfileId, ...metadata } = payload;
     const profile: Profile = {
       id: profileId,
-      ...payload,
+      folder: form.folder.trim(),
+      environment: form.environment,
+      favorite: chosen?.favorite ?? false,
+      pinnedAt: chosen?.pinnedAt ?? null,
+      ...metadata,
       rememberPassword: !form.windowsAuth && form.rememberPassword,
-      password: !form.windowsAuth && form.rememberPassword ? form.password : "",
     };
     try {
-      const saved = await saveProfile(profile);
-      await onConnect(payload, saved);
+      if (profiles.some(p => p.id !== profileId && (p.folder || "").toLowerCase() === profile.folder?.toLowerCase()
+        && p.name.toLowerCase() === profile.name.toLowerCase())) {
+        throw new Error("Choose a different display name or folder.");
+      }
+      await onConnect(payload, profile);
     } catch (reason) {
       setError(errorText(reason));
       setBusy(false);
     }
   }
 
+  const lastConnected = profiles.find(item => item.id === profileId)?.lastConnectedAt;
+
   return (
     <div className="overlay" onMouseDown={onCancel}>
       <form
-        className="dialog"
+        className="dialog connection-manager"
         onMouseDown={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault();
@@ -151,24 +239,80 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
         }}
       >
         <div className="dialog-title">Connect to Server</div>
-        <div className="dialog-body">
+        <fieldset className="dialog-body" disabled={testing || busy} style={{ border: 0, margin: 0, minWidth: 0 }}>
           <div className="field">
             <label htmlFor="saved">Saved</label>
             <div className="saved-row">
               <select id="saved" value={profileId} onChange={(event) => applyProfile(event.target.value)}>
                 <option value="">New connection</option>
-                {profiles.map((profile) => (
+                {ordered.map((profile) => (
                   <option key={profile.id} value={profile.id}>
-                    {profile.name} ({engineLabel(profile.engine)})
+                    {profile.pinnedAt ? "Pinned / " : ""}{profile.folder ? profile.folder + " / " : ""}{profile.name} ({engineLabel(profile.engine)})
                   </option>
                 ))}
               </select>
-              <button type="button" disabled={!profileId} onClick={() => void removeProfile()}>
+              <button type="button" disabled={!profileId} onClick={() => { if (window.confirm("Delete the saved profile and its stored password?")) void removeProfile(); }}>
                 <DeleteIcon />
                 Delete
               </button>
             </div>
           </div>
+          <div className="profile-controls">
+            <label><input type="checkbox" checked={favoritesOnly} onChange={event => {
+              const enabled = event.target.checked;
+              setFavoritesOnly(enabled);
+              localStorage.setItem("dbm.favoritesOnly", enabled ? "1" : "0");
+              if (enabled && !chosen?.favorite) applyProfile("");
+            }} /> Favorites only</label>
+            <button type="button" disabled={!chosen} onClick={duplicate}>Duplicate</button>
+            <button type="button" disabled={!chosen} aria-pressed={!!chosen?.favorite}
+              onClick={() => chosen && void organize([{ ...chosen, favorite: !chosen.favorite }])}>
+              {chosen?.favorite ? "Unfavorite" : "Favorite"}
+            </button>
+            <button type="button" disabled={!chosen} aria-pressed={!!chosen?.pinnedAt}
+              onClick={() => chosen && void organize([{ ...chosen, pinnedAt: chosen.pinnedAt ? null : Date.now() }])}>
+              {chosen?.pinnedAt ? "Unpin" : "Pin"}
+            </button>
+          </div>
+          <div className="field">
+            <label htmlFor="folder">Folder</label>
+            <div className="saved-row">
+              <input id="folder" list="folders" placeholder="Root or new folder" value={form.folder}
+                onChange={event => update("folder", event.target.value)} />
+              <datalist id="folders">{folders.map(folder => <option key={folder} value={folder} />)}</datalist>
+              <button type="button" disabled={!chosen || form.folder.trim() === (chosen.folder || "")}
+                onClick={() => chosen && void organize([{ ...chosen, folder: form.folder.trim() }])}>Move</button>
+              <button type="button" disabled={!folders.includes(form.folder.trim())} onClick={() => {
+                const folder = form.folder.trim();
+                if (window.confirm("Remove folder " + folder + " and move its profiles to Root?")) {
+                  void organize(profiles.filter(p => p.folder === folder).map(p => ({ ...p, folder: "" })));
+                }
+              }}>Remove folder</button>
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="environment">Environment</label>
+            <div className="saved-row">
+              <select id="environment" value={form.environment} onChange={event => {
+                const environment = event.target.value as Environment;
+                setForm(prev => ({ ...prev, environment, readOnly: environment === "Production" || prev.readOnly }));
+              }}>
+                {environments.map(env => <option key={env}>{env}</option>)}
+              </select>
+              <label><input type="checkbox" checked={!!form.readOnly} onChange={event => {
+                if (event.target.checked || window.confirm("Allow changes on " + form.host + ":" + form.port + "/" + (form.database || "default") + "?")) {
+                  update("readOnly", event.target.checked);
+                }
+              }} /> Read only</label>
+            </div>
+          </div>
+          {form.readOnly && <small>App guard for simple SELECT queries. Use a read-only database account for enforcement.</small>}
+          {lastConnected && (
+            <div className="field">
+              <span>Last connected</span>
+              <time dateTime={lastConnected}>{new Date(lastConnected).toLocaleString()}</time>
+            </div>
+          )}
           <div className="field">
             <label htmlFor="engine">Server type</label>
             <select
@@ -187,6 +331,7 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
             <label htmlFor="host">Server name</label>
             <input
               id="host"
+              required
               value={form.host}
               autoFocus={!profileId || form.password.length > 0}
               onChange={(event) => update("host", event.target.value)}
@@ -211,6 +356,7 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
             <input
               id="password"
               type="password"
+              placeholder={savedPassword ? "Saved password - type to replace" : ""}
               disabled={form.windowsAuth}
               value={form.windowsAuth ? "" : form.password}
               autoFocus={!form.windowsAuth && profileId.length > 0 && form.password.length === 0}
@@ -225,7 +371,7 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
                 checked={!form.windowsAuth && form.rememberPassword}
                 onChange={(event) => update("rememberPassword", event.target.checked)}
               />
-              Remember password
+              Remember password in system credential store
             </label>
           </div>
           <div className="section-label">Connection properties</div>
@@ -242,6 +388,7 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
             <label htmlFor="port">Port</label>
             <input
               id="port"
+              required
               type="number"
               min={1}
               max={65535}
@@ -293,14 +440,24 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
               </label>
             </div>
           )}
-        </div>
+        </fieldset>
+        {result?.form === form && (
+          <div role={result.success ? "status" : "alert"} className={result.success ? "" : "dialog-error"}
+            style={{ margin: "8px 16px", overflowWrap: "anywhere", color: result.success ? "var(--studio-link)" : undefined }}>
+            {result.message}
+          </div>
+        )}
         {error ? <div className="dialog-error">{error}</div> : null}
         <div className="dialog-actions">
-          <button className="default" type="submit" disabled={busy}>
+          <button type="button" disabled={busy || testing} style={{ marginRight: "auto" }}
+            onClick={event => { if (event.currentTarget.form?.reportValidity()) void runTest(); }}>
+            {testing ? "Testing..." : "Test Connection"}
+          </button>
+          <button className="default" type="submit" disabled={busy || testing}>
             <ConnectIcon />
             {busy ? "Connecting..." : "Connect"}
           </button>
-          <button type="button" onClick={onCancel} disabled={busy}>
+          <button type="button" onClick={onCancel}>
             Cancel
           </button>
         </div>

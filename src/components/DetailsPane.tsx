@@ -84,7 +84,7 @@ export function DetailsPane(props: {
 
   const engine = props.target.connection.engine;
   const folder = props.target.folder;
-  const canRename = folder === "table" || (folder === "procedure" && engine !== "mysql");
+  const canRename = !props.target.connection.readOnly && (folder === "table" || (folder === "procedure" && engine !== "mysql"));
   const selection = selected && rows.includes(selected) ? selected : null;
 
   function rename(object: DbObject) {
@@ -115,7 +115,7 @@ export function DetailsPane(props: {
         ) : null}
         {folder === "table" || folder === "procedure" ? (
           <button type="button" disabled={!canRename || !selection}
-            title={canRename ? "Rename (F2)" : "MySQL cannot rename stored procedures directly"}
+            title={canRename ? "Rename (F2)" : props.target.connection.readOnly ? "Read-only connection" : "MySQL cannot rename stored procedures directly"}
             onClick={() => selection && rename(selection)}>Rename</button>
         ) : null}
       </div>
