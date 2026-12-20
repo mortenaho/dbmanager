@@ -1,3 +1,5 @@
+import { moveTab, retainedTabs, selectPane, togglePin, type Split } from "./sql/tabLayout";
+import { collectDrafts, parseDrafts } from "./sql/drafts";
 import { invoke } from "./loading";
 import { LoadingIndicator } from "./components/LoadingIndicator";
 import { resultsToJson, resultsToXlsx } from "./export";
@@ -115,6 +117,9 @@ type RenameTarget =
 export default function App() {
   const [connections, setConnections] = useState<Connection[]>([]);
   const [tabs, setTabs] = useState<QueryTab[]>([]);
+  const [split, setSplit] = useState<Split | null>(null);
+  const tabDrag = useRef<{ id: string; x: number } | null>(null);
+  const [dropTab, setDropTab] = useState<string | null>(null);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [explorerWidth, setExplorerWidth] = useState(280);
   const [resultsHeight, setResultsHeight] = useState(280);
@@ -402,10 +407,38 @@ export default function App() {
     return { connectionId: first?.id ?? null, database: first?.database ?? "" };
   }
 
-  function openTab(connectionId: string | null, database: string, sql = "", title = "") {
+  function selectQuery(id: string) {
+    setSplit(current => selectPane(current, activeRef.current, id));
+    setActiveTabId(id);
+  }
+
+  function duplicateQuery(source: QueryTab) {
+    const copy = makeTab(source.connectionId, source.database, source.sql, source.title.replace(/\.sql$/i, "") + " - Copy.sql");
+    copy.savedSql = null;
+    copy.previousTarget = source.previousTarget;
+    copy.line = source.line;
+    copy.column = source.column;
+    setTabs(current => [...current, copy]);
+    selectQuery(copy.id);
+    return copy;
+  }
+
+  function splitQuery(source: QueryTab, direction: Split["direction"]) {
+    if (split) {
+      setSplit({ ...split, direction });
+      return;
+    }
+    const index = tabs.indexOf(source);
+    const other = tabs[index + 1] ?? tabs[index - 1] ?? duplicateQuery(source);
+    setSplit({ first: source.id, second: other.id, direction });
+    setActiveTabId(source.id);
+  }
+
+  function openTab(connectionId: string | null, database: string, sql = "", title = "", filePath?: string) {
     const tab = makeTab(connectionId, database, sql, title);
+    tab.filePath = filePath;
     setTabs((current) => [...current, tab]);
-    setActiveTabId(tab.id);
+    selectQuery(tab.id);
     setDetailsActive(false);
     setDesignActive(false);
     setTableDesignId(null);
@@ -454,14 +487,72 @@ export default function App() {
     openTab(chosen.connectionId, chosen.database);
   }
 
-  function canClose(include: (id: string) => boolean) {
+  const draftKey = "dbmanager.sqlDrafts.v1";
+  const [autoDrafts, setAutoDrafts] = useState(false);
+  const loadedDrafts = useRef(false);
+  useEffect(() => {
+    if (loadedDrafts.current) return;
+    loadedDrafts.current = true;
+    try {
+      const raw = localStorage.getItem(draftKey);
+      if (raw === null) return;
+      const restored = parseDrafts(raw).map(d => ({
+        ...makeTab(null, d.database, d.sql, d.title),
+        savedSql: null, previousTarget: d.target, line: d.line, column: d.column,
+      }));
+      if (restored.length) {
+        setTabs(current => [...restored, ...current]);
+        setActiveTabId(restored[0].id);
+        showNotice("Drafts restored offline. Select a connection before executing.");
+      }
+      setAutoDrafts(true);
+    } catch {
+      showNotice("Could not restore SQL drafts. Auto save is disabled.");
+    }
+  }, []);
+
+  function toggleDrafts() {
+    if (!window.confirm(autoDrafts
+      ? "Disable auto save and delete local recovery copies? Open tabs will stay open."
+      : "Save unsaved SQL and target names locally in plain text? SQL may contain sensitive data.")) return;
+    try {
+      if (autoDrafts) localStorage.removeItem(draftKey);
+      else localStorage.setItem(draftKey, JSON.stringify(collectDrafts(tabs, connections)));
+      setAutoDrafts(!autoDrafts);
+    } catch {
+      showNotice("Could not update local draft storage.");
+    }
+  }
+
+  function flushDrafts() {
+    try {
+      localStorage.setItem(draftKey, JSON.stringify(collectDrafts(tabsRef.current, connectionsRef.current)));
+      return true;
+    } catch {
+      showNotice("Drafts could not be saved. Save your scripts to files.");
+      return false;
+    }
+  }
+
+  useEffect(() => {
+    if (!autoDrafts) return;
+    const timer = window.setTimeout(flushDrafts, 600);
+    window.addEventListener("pagehide", flushDrafts);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pagehide", flushDrafts);
+    };
+  }, [autoDrafts, tabs, connections]);
+
+  function canClose(include: (id: string) => boolean, exiting = false) {
     const closing = tabs.filter(tab => include(tab.id));
     if (closing.some(tab => tab.running)) {
       showNotice("Cancel the running query before closing.");
       return false;
     }
+    const preserved = exiting && autoDrafts && flushDrafts();
     const dirty = [
-      ...closing.filter(tab => tab.sql !== tab.savedSql).map(tab => tab.title),
+      ...closing.filter(tab => !preserved && tab.sql !== tab.savedSql).map(tab => tab.title),
       ...tableDesigns.filter(doc => include(doc.id) && doc.dirty).map(doc => doc.name || "New Table"),
       ...(include("design") && designDbml !== SAMPLE_DBML ? ["Database Diagram"] : []),
     ];
@@ -473,13 +564,15 @@ export default function App() {
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     const listener = getCurrentWindow().onCloseRequested(event => {
-      if (!closeGuard.current(() => true)) event.preventDefault();
+      if (!closeGuard.current(() => true, true)) event.preventDefault();
     });
     return () => { void listener.then(unlisten => unlisten()); };
   }, []);
 
   function closeTab(id: string) {
     if (!canClose(key => key === id)) return;
+    const sibling = split?.first === id ? split.second : split?.second === id ? split.first : null;
+    if (sibling) setSplit(null);
     const order = [
       ...tableDesigns.map((doc) => doc.id),
       ...(designRef.current ? ["design"] : []),
@@ -489,11 +582,11 @@ export default function App() {
     const active = tableDesignRef.current ?? (designActiveRef.current ? "design" : detailsActiveRef.current ? "details" : activeRef.current);
     if (active === id) {
       const index = order.indexOf(id);
-      const next = order[index + 1] ?? order[index - 1] ?? null;
+      const next = sibling ?? order[index + 1] ?? order[index - 1] ?? null;
       setTableDesignId(next?.startsWith("td:") ? next : null);
       setDesignActive(next === "design");
       setDetailsActive(next === "details");
-      if (next && next !== "design" && next !== "details" && !next.startsWith("td:")) setActiveTabId(next);
+      if (next && next !== "design" && next !== "details" && !next.startsWith("td:")) selectQuery(next);
       else if (id === activeRef.current) setActiveTabId(null);
     }
     if (id.startsWith("td:")) {
@@ -515,7 +608,10 @@ export default function App() {
   }
 
   function closeTabs(keepId: string | null) {
-    if (!canClose(key => key !== keepId)) return;
+    const remaining = retainedTabs(tabs, keepId);
+    const keep = new Set(remaining.map(t => t.id));
+    if (!canClose(key => key !== keepId && !keep.has(key))) return;
+    setSplit(null);
     if (keepId?.startsWith("td:")) {
       setTableDesigns((current) => current.filter((doc) => doc.id === keepId));
       setTableDesignId(keepId);
@@ -534,15 +630,11 @@ export default function App() {
     } else {
       setDetailsActive(true);
     }
-    setTabs((current) => {
-      const next = keepId === null ? [] : current.filter((tab) => tab.id === keepId);
-      const keep = new Set(next.map((tab) => tab.id));
-      for (const tab of current) {
-        if (!keep.has(tab.id)) editors.current.delete(tab.id);
-      }
-      setActiveTabId(keepId !== null && next.some((tab) => tab.id === keepId) ? keepId : null);
-      return next;
-    });
+    for (const tab of tabs) {
+      if (!keep.has(tab.id)) editors.current.delete(tab.id);
+    }
+    setTabs(remaining);
+    setActiveTabId(remaining.find(t => t.id === keepId)?.id ?? remaining.find(t => t.id === activeTabId)?.id ?? remaining[0]?.id ?? null);
   }
 
   function patchTab(id: string, patch: Partial<QueryTab>) {
@@ -795,15 +887,34 @@ export default function App() {
   }
 
   const savingScript = useRef(false);
-  async function saveScript(tab: QueryTab) {
+  async function saveScript(tab: QueryTab, asCopy = false) {
     if (savingScript.current) return;
     savingScript.current = true;
     try {
       const file = tab.title.replace(/[\\/:*?"<>|]/g, "_");
-      if (await saveSqlFile(/\.sql$/i.test(file) ? file : file + ".sql", tab.sql) === "saved") {
-        patchTab(tab.id, { savedSql: tab.sql });
-        showNotice("SQL script saved.");
+      const defaultPath = /\.sql$/i.test(file) ? file : file + ".sql";
+      let path = asCopy ? undefined : tab.filePath;
+      if (path) {
+        const disk = await invoke<string>("read_text_file", { path, maxBytes: SCRIPT_FILE_LIMIT }).catch(() => null);
+        if (disk === null || disk !== tab.savedSql) {
+          if (!window.confirm("The file changed on disk or cannot be read. Save to a different file?")) return;
+          path = undefined;
+        }
       }
+      if (!path && ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)) {
+        path = await invoke<string | null>("plugin:dialog|save", {
+          options: { defaultPath, filters: [{ name: "SQL script", extensions: ["sql"] }] },
+        }) ?? undefined;
+        if (!path) return;
+        if (tab.filePath && path.toLowerCase() === tab.filePath.toLowerCase()) {
+          showNotice("Choose a different file for this copy.");
+          return;
+        }
+      }
+      if (path) await invoke("write_text_file", { path, contents: tab.sql });
+      else if (await saveSqlFile(defaultPath, tab.sql) !== "saved") return;
+      patchTab(tab.id, { savedSql: tab.sql, filePath: path, title: path?.split(/[/\\]/).pop() || defaultPath });
+      showNotice("SQL script saved.");
     } catch (reason) {
       showNotice(errorText(reason));
     } finally {
@@ -849,9 +960,9 @@ export default function App() {
     return "saved";
   }
 
-  function openScriptContents(name: string, contents: string) {
+  function openScriptContents(name: string, contents: string, path?: string) {
     const chosen = chooseConnection();
-    openTab(chosen.connectionId, chosen.database, contents.endsWith("\n") ? contents : `${contents}\n`, name);
+    openTab(chosen.connectionId, chosen.database, contents, name, path);
     showNotice(`Opened ${name}.`);
   }
 
@@ -862,7 +973,7 @@ export default function App() {
         maxBytes: SCRIPT_FILE_LIMIT,
       });
       const name = path.split(/[/\\]/).pop() || "script.sql";
-      openScriptContents(name, contents);
+      openScriptContents(name, contents, path);
     } catch (reason) {
       showNotice(errorText(reason));
     }
@@ -1264,6 +1375,7 @@ export default function App() {
     });
   }
 
+  const menuQuery = tabs.find(tab => tab.id === tabMenu?.id);
   const rowCount = activeTab?.resultSets.reduce((sum, set) => sum + set.rows.length, 0) ?? 0;
   const editorLocked = detailsActive || designActive || tableDesignId !== null;
   useEffect(() => {
@@ -1271,14 +1383,16 @@ export default function App() {
       if (!hasPrimaryMod(event) || !isLetterKey(event, "s") || editorLocked || !activeTab || document.querySelector(".overlay")) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) void saveScript(activeTab);
+      if (!event.repeat) void saveScript(activeTab, event.shiftKey);
     };
     window.addEventListener("keydown", save, true);
     return () => window.removeEventListener("keydown", save, true);
   }, [activeTab, editorLocked]);
   useEffect(() => {
     if (editorLocked || !activeTabId) return;
-    const frame = requestAnimationFrame(() => editors.current.get(activeTabId)?.focus());
+    const frame = requestAnimationFrame(() => {
+      if (activeRef.current === activeTabId) editors.current.get(activeTabId)?.focus();
+    });
     return () => cancelAnimationFrame(frame);
   }, [activeTabId, editorLocked]);
   const objectActions: ObjectActions = {
@@ -1320,7 +1434,9 @@ export default function App() {
               icon: <OpenIcon />,
               action: () => void openScriptFile(),
             },
-            { label: "Save Script As...", hint: "Ctrl+S", icon: <ScriptIcon />, disabled: editorLocked || !activeTab, action: () => activeTab && void saveScript(activeTab) },
+            { label: "Save Script As...", hint: "Ctrl+Shift+S", icon: <ScriptIcon />, disabled: editorLocked || !activeTab, action: () => activeTab && void saveScript(activeTab, true) },
+            { label: autoDrafts ? "Disable Draft Auto Save" : "Enable Draft Auto Save", hint: "", icon: <ScriptIcon />, action: toggleDrafts },
+            { label: "Save Script", hint: "Ctrl+S", icon: <ScriptIcon />, disabled: editorLocked || !activeTab, action: () => activeTab && void saveScript(activeTab) },
             { label: "Connect...", hint: "", icon: <PlugIcon />, action: () => openConnect() },
             ...recent.slice(0, 5).map((profile) => ({
               label: `Connect to ${profile.name}`,
@@ -1731,7 +1847,25 @@ export default function App() {
                 {tabs.map((tab) => (
                   <div
                     key={tab.id}
-                    className={`doc-tab ${!editorLocked && tab.id === activeTabId ? "active" : ""}`}
+                    className={`doc-tab ${!editorLocked && tab.id === activeTabId ? "active" : ""} ${dropTab === tab.id ? "tab-drop" : ""}`}
+                    data-query-id={tab.id}
+                    onPointerDown={event => {
+                      if (event.button !== 0 || (event.target as Element).closest("button")) return;
+                      tabDrag.current = { id: tab.id, x: event.clientX };
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                    }}
+                    onPointerMove={event => {
+                      const drag = tabDrag.current;
+                      if (!drag || Math.abs(drag.x - event.clientX) < 5) return;
+                      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-query-id]")?.dataset.queryId;
+                      setDropTab(target && tabs.some(t => t.id === target && !!t.pinned === !!tab.pinned) ? target : null);
+                    }}
+                    onPointerUp={event => {
+                      const drag = tabDrag.current;
+                      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-query-id]")?.dataset.queryId;
+                      if (drag && target && Math.abs(event.clientX - drag.x) >= 5) setTabs(current => moveTab(current, drag.id, target));
+                    }}
+                    onLostPointerCapture={() => { tabDrag.current = null; setDropTab(null); }}
                     onMouseDown={(event) => {
                       event.stopPropagation();
                       if (event.button === 1) {
@@ -1742,7 +1876,7 @@ export default function App() {
                       setDetailsActive(false);
                       setDesignActive(false);
                       setTableDesignId(null);
-                      setActiveTabId(tab.id);
+                      selectQuery(tab.id);
                     }}
                     onAuxClick={(event) => {
                       if (event.button !== 1) return;
@@ -1756,11 +1890,14 @@ export default function App() {
                       setDetailsActive(false);
                       setDesignActive(false);
                       setTableDesignId(null);
-                      setActiveTabId(tab.id);
+                      selectQuery(tab.id);
                       setTabMenu({ x: event.clientX, y: event.clientY, id: tab.id });
                     }}
                   >
-                    <span title={tab.title}>{tab.sql !== tab.savedSql && "\u25cf "}{tab.title}{tab.database && " / " + tab.database}</span>
+                    {tab.pinned && <button className="pin-mark" title="Unpin Tab" onClick={() => setTabs(current => togglePin(current, tab.id))}>
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M5 1h6v2h-1v4l3 3v1H9l-1 5-1-5H3v-1l3-3V3H5z" /></svg>
+                    </button>}
+                    <span title={tab.filePath || tab.title}>{tab.previousTarget && !tab.connectionId && "Offline / " + tab.previousTarget + " / "}{tab.sql !== tab.savedSql && "\u25cf "}{tab.title}{tab.database && " / " + tab.database}</span>
                     <EnvironmentTag connection={connections.find(c => c.id === tab.connectionId)} />
                     <button
                       className="close"
@@ -1878,9 +2015,24 @@ export default function App() {
                   actions={objectActions}
                 />
               ) : (
-              <div className="editor-wrap">
+              <div className="editor-wrap" data-split={split?.direction}>
                 {tabs.map((tab) => (
-                  <div key={tab.id} className={`editor-layer ${tab.id === activeTabId && !editorLocked ? "" : "hidden"}`}>
+                  <div key={tab.id}
+                    className={`editor-layer ${!editorLocked && (split ? tab.id === split.first || tab.id === split.second : tab.id === activeTabId) ? "" : "hidden"}`}
+                    data-slot={tab.id === split?.first ? "first" : tab.id === split?.second ? "second" : undefined}
+                    data-focused={tab.id === activeTabId}
+                    onPointerDownCapture={() => { if (tab.id !== activeRef.current) selectQuery(tab.id); }}
+                    onFocusCapture={() => { if (tab.id !== activeRef.current) selectQuery(tab.id); }}>
+                    {split && (tab.id === split.first || tab.id === split.second) && (
+                      <div className="pane-caption">
+                        <span title={tab.title}>{tab.title}</span>
+                        <strong>{connections.find(c => c.id === tab.connectionId)?.name || "Disconnected"} / {tab.database || "Default"}</strong>
+                        <EnvironmentTag connection={connections.find(c => c.id === tab.connectionId)} />
+                        <button title="Single Editor (keep both tabs)" aria-label="Single Editor" onClick={() => { selectQuery(tab.id); setSplit(null); }}>
+                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"><rect x="2" y="2" width="12" height="12"/><path d="M2 5h12"/></svg>
+                        </button>
+                      </div>
+                    )}
                     <Editor
                       language="sql"
                       theme={sqlEditorTheme(theme)}
@@ -1889,6 +2041,10 @@ export default function App() {
                       onChange={(value) => patchTab(tab.id, { sql: value ?? "" })}
                       onMount={(editor) => {
                         editors.current.set(tab.id, editor);
+                        if (tab.line > 1 || tab.column > 1) {
+                          editor.setPosition({ lineNumber: tab.line, column: tab.column });
+                          editor.revealLineInCenter(tab.line);
+                        }
                         const unbindHistory = bindEditorHistory(editor);
                         editor.onDidDispose(unbindHistory);
                         const model = editor.getModel();
@@ -2157,10 +2313,17 @@ export default function App() {
       {tabMenu ? (
         <div
           className="context-menu"
-          style={{ left: tabMenu.x, top: tabMenu.y }}
+          style={{ left: Math.max(0, Math.min(tabMenu.x, window.innerWidth - 235)), top: Math.max(0, Math.min(tabMenu.y, window.innerHeight - 300)), maxHeight: "95vh", overflowY: "auto" }}
           onMouseDown={(event) => event.stopPropagation()}
           onContextMenu={(event) => event.preventDefault()}
         >
+          {menuQuery && <>
+            <button onClick={() => { setTabs(current => togglePin(current, menuQuery.id)); setTabMenu(null); }}>{menuQuery.pinned ? "Unpin Tab" : "Pin Tab"}</button>
+            <button onClick={() => { duplicateQuery(menuQuery); setTabMenu(null); }}>Duplicate Tab</button>
+            <button onClick={() => { splitQuery(menuQuery, "right"); setTabMenu(null); }}>Split Right</button>
+            <button onClick={() => { splitQuery(menuQuery, "down"); setTabMenu(null); }}>Split Down</button>
+            {split && <button onClick={() => { setSplit(null); setTabMenu(null); }}>Single Editor</button>}
+          </>}
           <button
             onClick={() => {
               const id = tabMenu.id;
