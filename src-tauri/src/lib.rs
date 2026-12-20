@@ -35,6 +35,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::connect,
+            commands::test_connection,
             commands::disconnect,
             commands::list_databases,
             commands::list_objects,
@@ -55,6 +56,7 @@ pub fn run() {
             commands::load_profiles,
             commands::save_profile,
             commands::delete_profile,
+            commands::organize_profiles,
             commands::list_history,
             commands::get_history,
             commands::delete_history,

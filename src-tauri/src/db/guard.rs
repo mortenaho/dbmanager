@@ -537,3 +537,43 @@ mod tests {
         ));
     }
 }
+
+// A guard against accidental edits, not a substitute for server permissions.
+pub fn read_only_select(sql: &str) -> bool {
+    if sql.contains("/*!") || sql.contains("/*M!") {
+        return false;
+    }
+    let tokens = tokenize(sql);
+    let mut iter = tokens.iter();
+    if !matches!(iter.next().map(|t| &t.tok), Some(Tok::Word(w)) if eq(w, "SELECT")) {
+        return false;
+    }
+    for token in iter {
+        match &token.tok {
+            Tok::Semi => return sql[token.end..].trim().is_empty(),
+            Tok::Word(w) if [
+                "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE", "INTO",
+                "DROP", "CREATE", "ALTER", "TRUNCATE", "GRANT", "REVOKE", "DENY",
+                "EXEC", "EXECUTE", "CALL", "COPY", "LOAD", "USE", "SET", "BACKUP",
+                "RESTORE", "DBCC", "BEGIN", "COMMIT", "ROLLBACK", "KILL", "SHUTDOWN",
+                "NEXTVAL", "SETVAL", "NEXT", "OPENROWSET", "OPENQUERY", "LOCK",
+                "ATTACH", "DETACH", "VACUUM", "DECLARE", "WITH", "WAITFOR"
+            ].iter().any(|verb| eq(w, verb)) => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn read_only_queries() {
+    for sql in ["SELECT 1", "select * from dbo.T;", "SELECT 'DELETE' FROM t"] {
+        assert!(read_only_select(sql), "{sql}");
+    }
+    for sql in ["UPDATE t SET x=1", "DELETE FROM t", "DROP TABLE t", "SELECT 1; DELETE FROM t",
+        "SELECT * INTO x FROM t", "SELECT 1\nGO\nDROP TABLE t", "EXEC proc", "SELECT nextval('x')",
+        "SELECT 1 /*! INTO OUTFILE 'x' */", "SELECT 1\nEXEC proc"] {
+        assert!(!read_only_select(sql), "{sql}");
+    }
+}

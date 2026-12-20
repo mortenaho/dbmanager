@@ -49,6 +49,7 @@ export function TableDesigner(props: {
 }) {
   const types = engineTypes(props.engine);
   const [rows, setRows] = useState<Row[]>([]);
+  const [draft, setDraft] = useState(() => blankRow(types[0]));
   const [previous, setPrevious] = useState<ColumnDraft[]>([]);
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
@@ -57,6 +58,7 @@ export function TableDesigner(props: {
   const dragRef = useRef<{ key: string; pointerId: number; startY: number; moved: boolean } | null>(null);
   const dropRef = useRef<{ key: string; after: boolean } | null>(null);
   const [dropTarget, setDropTarget] = useState<{ key: string; after: boolean } | null>(null);
+  const [preview, setPreview] = useState<{ sql: string; decide: (apply: boolean) => void } | null>(null);
   const [naming, setNaming] = useState(false);
   const [schema, setSchema] = useState(props.schema);
   const [tableName, setTableName] = useState(props.name);
@@ -431,6 +433,16 @@ export function TableDesigner(props: {
         const rename = renameTableSql(props.engine, schemaName, props.name, name);
         if (rename) change.statements.push(rename);
       }
+      if (change.statements.length || change.mysqlOrder) {
+        const sql = [
+          ...change.statements,
+          ...(change.mysqlOrder ? ["-- MySQL will then reorder columns using the updated server definition: " + change.mysqlOrder.join(", ")] : []),
+        ].join("\n\n");
+        const approved = await new Promise<boolean>(resolve => {
+          setPreview({ sql, decide: apply => { setPreview(null); resolve(apply); } });
+        });
+        if (!approved) return;
+      }
       if (change.statements.length) await runStatements(props.connectionId, props.database, change.statements);
       if (change.mysqlOrder) {
         // Read after applying edits so MODIFY preserves the server's complete
@@ -526,7 +538,21 @@ export function TableDesigner(props: {
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
+            {/* Keep the same input mounted as the draft becomes a regular column. */}
+            {[...rows, draft].map((row) => row === draft ? (
+              <tr key={row.key} className="td-new-row">
+                <td className="td-gutter">*</td>
+                <td><input aria-label="New column name" value=""
+                  onChange={(event) => {
+                    const name = event.target.value;
+                    if (!name) return;
+                    setRows((items) => [...items, { ...row, name }]);
+                    setSelected(row.key);
+                    setDraft(blankRow(types[0]));
+                  }} /></td>
+                <td /><td />
+              </tr>
+            ) : (
               <tr key={row.key}
                 data-column-key={row.key}
                 className={[row.key === current?.key ? "selected" : "", dropTarget?.key === row.key ? (dropTarget.after ? "td-drop-after" : "td-drop-before") : ""].join(" ")}
@@ -597,17 +623,6 @@ export function TableDesigner(props: {
                 </td>
               </tr>
             ))}
-            <tr className="td-new-row">
-              <td className="td-gutter">*</td>
-              <td><input aria-label="New column name" placeholder="" value=""
-                onChange={(event) => {
-                  const row = { ...blankRow(types[0]), name: event.target.value };
-                  setRows((items) => [...items, row]);
-                  setSelected(row.key);
-                  requestAnimationFrame(() => document.querySelector<HTMLInputElement>(`[data-column-key="${row.key}"]`)?.focus());
-                }} /></td>
-              <td /><td />
-            </tr>
           </tbody>
         </table>
       </div>
@@ -902,7 +917,23 @@ export function TableDesigner(props: {
       </div>
 
       </div>
-      {naming ? (
+      {preview ? (
+        <div className="overlay" onKeyDown={event => {
+          if (event.key === "Escape") { event.stopPropagation(); preview.decide(false); }
+        }}>
+          <div className="dialog" role="dialog" aria-modal="true" aria-label="Review SQL" style={{ width: "min(760px, 90vw)" }}>
+            <div className="dialog-title">Review SQL &middot; {props.database} / {tableName}</div>
+            <div className="dialog-body">
+              <p>Changes may affect existing data and may not be reversible.</p>
+              <pre style={{ maxHeight: "50vh", overflow: "auto", userSelect: "text" }}>{preview.sql}</pre>
+            </div>
+            <div className="dialog-actions">
+              <button type="button" autoFocus onClick={() => preview.decide(false)}>Cancel</button>
+              <button type="button" className="default" onClick={() => preview.decide(true)}>Apply changes</button>
+            </div>
+          </div>
+        </div>
+      ) : naming ? (
         <div className="overlay" onMouseDown={() => setNaming(false)}>
           <form
             className="dialog small"

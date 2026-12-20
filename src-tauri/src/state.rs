@@ -20,6 +20,7 @@ impl Default for DbState {
 }
 
 pub struct Session {
+    pub read_only: bool,
     pub creds: Credentials,
     pub conn: Mutex<EngineConn>,
     pub active_cancel: StdMutex<Option<QueryCancel>>,

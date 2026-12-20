@@ -93,7 +93,7 @@ export function SettingsDialog({ onClose, onSaved }: Props) {
             </select>
           </div>
           <p className="settings-hint">
-            Queries, cached results, and the application log older than this are removed. Passwords are never stored.
+            Queries, cached results, and the application log older than this are removed. Remembered connection passwords use the system credential store.
             Never keeps history until you clear it.
           </p>
           <div className="section-label">Assistant</div>

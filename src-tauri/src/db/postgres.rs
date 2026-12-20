@@ -11,6 +11,14 @@ use crate::model::{
 
 use super::Outcome;
 
+fn connection_error(error: tokio_postgres::Error) -> String {
+    match error.code().map(|code| code.code()) {
+        Some("28P01" | "28000") => "PostgreSQL authentication failed.".into(),
+        Some("3D000") => "Unknown database.".into(),
+        _ => error.to_string(),
+    }
+}
+
 pub async fn connect(creds: &Credentials, database: &str) -> Result<Client, String> {
     let mut config = tokio_postgres::Config::new();
     config.host(&creds.host);
@@ -33,7 +41,7 @@ pub async fn connect(creds: &Credentials, database: &str) -> Result<Client, Stri
             tokio::time::timeout(Duration::from_secs(20), config.connect(connector))
                 .await
                 .map_err(|_| "Connection timed out after 20 seconds.".to_string())?
-                .map_err(|e| e.to_string())?;
+                .map_err(connection_error)?;
         tokio::spawn(async move {
             if let Err(error) = connection.await {
                 eprintln!("postgres connection closed: {error}");
@@ -45,7 +53,7 @@ pub async fn connect(creds: &Credentials, database: &str) -> Result<Client, Stri
             tokio::time::timeout(Duration::from_secs(20), config.connect(NoTls))
                 .await
                 .map_err(|_| "Connection timed out after 20 seconds.".to_string())?
-                .map_err(|e| e.to_string())?;
+                .map_err(connection_error)?;
         tokio::spawn(async move {
             if let Err(error) = connection.await {
                 eprintln!("postgres connection closed: {error}");
