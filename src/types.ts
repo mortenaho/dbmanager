@@ -1,22 +1,31 @@
 export type EngineKind = "mssql" | "postgres" | "mysql";
 
+export const environments = ["Unspecified", "Development", "Test", "Staging", "Production"] as const;
+export type Environment = typeof environments[number];
 export type Profile = {
+  folder?: string;
+  pinnedAt?: number | null;
+  favorite?: boolean;
+  environment?: Environment;
+  readOnly?: boolean;
   id: string;
   name: string;
   engine: EngineKind;
   host: string;
   port: number;
   username: string;
-  password: string;
   windowsAuth?: boolean;
   database: string;
   trustCert: boolean;
   encrypt: boolean;
   ssl: boolean;
   rememberPassword: boolean;
+  lastConnectedAt?: string | null;
 };
 
 export type ConnectPayload = {
+  readOnly?: boolean;
+  savedProfileId?: string;
   engine: EngineKind;
   name: string;
   host: string;
@@ -31,6 +40,11 @@ export type ConnectPayload = {
 };
 
 export type Connection = {
+  profileId?: string;
+  environment?: Environment;
+  readOnly?: boolean;
+  offline?: boolean;
+  connectionError?: string;
   id: string;
   name: string;
   engine: EngineKind;
@@ -42,6 +56,7 @@ export type Connection = {
 };
 
 export type DbObject = {
+  fetchedAt?: string;
   schema: string;
   name: string;
   kind: "table" | "view" | "procedure" | "function" | string;
@@ -139,6 +154,10 @@ export type AskReply = {
 };
 
 export type QueryTab = {
+  savedSql: string | null;
+  filePath?: string;
+  previousTarget?: string;
+  pinned?: boolean;
   id: string;
   title: string;
   sql: string;
@@ -201,4 +220,15 @@ export function errorText(error: unknown): string {
     return String((error as { message: unknown }).message);
   }
   return String(error);
+}
+
+export function dropObjectSql(engine: EngineKind, database: string, object: DbObject): string {
+  const { kind, name, schema } = object;
+  if (kind !== "table" && kind !== "procedure") throw new Error("Unsupported object type.");
+  const namespace = engine === "mysql" ? database : schema;
+  if ([database, namespace, name].some(value => !value || value !== value.trim() || /[\r\n\0]/.test(value))) {
+    throw new Error("Invalid database, schema or object name.");
+  }
+  const qualified = [namespace, name].map(part => quoteIdent(engine, part)).join(".");
+  return `DROP ${kind === "table" ? "TABLE" : "PROCEDURE"} ${qualified};`;
 }

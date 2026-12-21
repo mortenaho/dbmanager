@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { engineLabel, type Connection, type DbObject } from "../types";
 import { FunctionIcon, ProcedureIcon, RefreshIcon, SortAscIcon, SortDescIcon, TableIcon, ViewIcon } from "./Icons";
+import { objectMenu, type ObjectActions } from "./ObjectExplorer";
 
 type Folder = "table" | "view" | "procedure" | "function";
 type ColumnId = "name" | "schema" | "created" | "rowCount";
@@ -22,6 +23,7 @@ export type DetailsTarget = {
 
 export function DetailsPane(props: {
   target: DetailsTarget;
+  actions: ObjectActions;
 }) {
   const countable = props.target.folder === "table" || props.target.folder === "view";
   const [visible, setVisible] = useState<ColumnId[]>(
@@ -29,14 +31,16 @@ export function DetailsPane(props: {
   );
   const [sortKey, setSortKey] = useState<ColumnId | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState<DbObject | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ x: number; y: number } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; column: ColumnId } | null>(null);
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
 
   useEffect(() => {
     setQuery("");
-    setSelected("");
+    setSelected(null);
+    setRowMenu(null);
   }, [props.target.connection.id, props.target.database, props.target.folder]);
 
   const rows = useMemo(() => {
@@ -79,11 +83,21 @@ export function DetailsPane(props: {
   }
 
   const engine = props.target.connection.engine;
+  const folder = props.target.folder;
+  const canRename = !props.target.connection.readOnly && (folder === "table" || (folder === "procedure" && engine !== "mysql"));
+  const selection = selected && rows.includes(selected) ? selected : null;
+
+  function rename(object: DbObject) {
+    setRowMenu(null);
+    if (canRename) props.actions.onRenameObject(props.target.connection.id, props.target.database, object);
+  }
+
   const place = engine === "mssql" ? `Databases\\${props.target.database}` : props.target.database;
   const path = `${props.target.connection.name} (${engineLabel(engine)})\\${place}\\${props.target.title}`;
 
   return (
-    <div className="details" onMouseDown={() => setMenu(null)}>
+    <div className="details" onMouseDown={() => { setMenu(null); setRowMenu(null); }}
+      onKeyDown={event => { if (event.key === "Escape") setRowMenu(null); }}>
       <div className="details-path" title={path}>
         {path}
       </div>
@@ -98,6 +112,11 @@ export function DetailsPane(props: {
           <button type="button" title="Clear search" onClick={() => setQuery("")}>
             Clear
           </button>
+        ) : null}
+        {folder === "table" || folder === "procedure" ? (
+          <button type="button" disabled={!canRename || !selection}
+            title={canRename ? "Rename (F2)" : props.target.connection.readOnly ? "Read-only connection" : "MySQL cannot rename stored procedures directly"}
+            onClick={() => selection && rename(selection)}>Rename</button>
         ) : null}
       </div>
       <div className="details-grid">
@@ -119,12 +138,25 @@ export function DetailsPane(props: {
           <div className="details-empty">{needle ? "No matching objects." : "This folder is empty."}</div>
         ) : null}
         {rows.map((object) => {
-          const key = `${object.schema}.${object.name}`;
+          const key = JSON.stringify([object.schema, object.name]);
           return (
             <div
               key={key}
-              className={`details-row ${selected === key ? "selected" : ""}`}
-              onClick={() => setSelected(key)}
+              className={`details-row ${selection === object ? "selected" : ""}`}
+              tabIndex={canRename && (selection ? selection === object : rows[0] === object) ? 0 : -1}
+              onClick={() => setSelected(object)}
+              onDoubleClick={() => rename(object)}
+              onKeyDown={event => {
+                if (canRename && event.key === "F2") {
+                  event.preventDefault();
+                  rename(object);
+                }
+              }}
+              onContextMenu={event => {
+                event.preventDefault();
+                setSelected(object);
+                setRowMenu({ x: event.clientX, y: event.clientY });
+              }}
             >
               {shown.map((column) => (
                 <div
@@ -149,6 +181,22 @@ export function DetailsPane(props: {
             : `${rows.length} ${rows.length === 1 ? "Item" : "Items"}`}
         </span>
       </div>
+      {rowMenu && selection ? (
+        <div className="context-menu" style={{
+          left: Math.max(0, Math.min(rowMenu.x, window.innerWidth - 266)),
+          top: rowMenu.y <= window.innerHeight / 2 ? rowMenu.y : undefined,
+          bottom: rowMenu.y > window.innerHeight / 2 ? window.innerHeight - rowMenu.y : undefined,
+          width: 260, maxHeight: "50vh", overflowY: "auto",
+        }}
+          onMouseDown={event => event.stopPropagation()}>
+          {objectMenu(props.target.connection, props.target.database, folder, selection, props.actions).map(item => (
+            <button key={item.label} onClick={() => { setRowMenu(null); item.action(); }}>
+              <span className="menu-label"><span className="menu-ico">{item.icon}</span>{item.label}</span>
+              {item.label === "Rename" && canRename && <span className="hint">F2</span>}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {menu ? (
         <div
           className="context-menu details-menu"

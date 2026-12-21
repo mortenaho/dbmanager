@@ -11,6 +11,26 @@ use crate::model::{
 
 use super::Outcome;
 
+fn connection_error(error: tokio_postgres::Error) -> String {
+    use std::error::Error;
+    let mut cause = error.source();
+    while let Some(source) = cause {
+        if let Some(io) = source.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                std::io::ErrorKind::ConnectionRefused => return "Connection refused.".into(),
+                std::io::ErrorKind::TimedOut => return "Connection timed out.".into(),
+                _ => {}
+            }
+        }
+        cause = source.source();
+    }
+    match error.code().map(|code| code.code()) {
+        Some("28P01" | "28000") => "PostgreSQL authentication failed.".into(),
+        Some("3D000") => "Unknown database.".into(),
+        _ => error.to_string(),
+    }
+}
+
 pub async fn connect(creds: &Credentials, database: &str) -> Result<Client, String> {
     let mut config = tokio_postgres::Config::new();
     config.host(&creds.host);
@@ -33,7 +53,7 @@ pub async fn connect(creds: &Credentials, database: &str) -> Result<Client, Stri
             tokio::time::timeout(Duration::from_secs(20), config.connect(connector))
                 .await
                 .map_err(|_| "Connection timed out after 20 seconds.".to_string())?
-                .map_err(|e| e.to_string())?;
+                .map_err(connection_error)?;
         tokio::spawn(async move {
             if let Err(error) = connection.await {
                 eprintln!("postgres connection closed: {error}");
@@ -45,7 +65,7 @@ pub async fn connect(creds: &Credentials, database: &str) -> Result<Client, Stri
             tokio::time::timeout(Duration::from_secs(20), config.connect(NoTls))
                 .await
                 .map_err(|_| "Connection timed out after 20 seconds.".to_string())?
-                .map_err(|e| e.to_string())?;
+                .map_err(connection_error)?;
         tokio::spawn(async move {
             if let Err(error) = connection.await {
                 eprintln!("postgres connection closed: {error}");
@@ -90,7 +110,7 @@ pub async fn list_objects(client: &Client) -> Result<Vec<DbObject>, String> {
         .query(
             "SELECT n.nspname, c.relname,
                     CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'view' ELSE 'table' END,
-                    CASE WHEN c.relkind IN ('r', 'p', 'm') THEN GREATEST(c.reltuples, 0)::bigint ELSE NULL END
+                    CASE WHEN c.relkind IN ('r', 'm') AND c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END
              FROM pg_class c
              JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE c.relkind IN ('r', 'p', 'v', 'm')

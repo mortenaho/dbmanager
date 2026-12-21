@@ -22,6 +22,45 @@ function load(path) {
 const { buildSqlSuggestions, completionDatabases, emptyCatalog, SQL_SNIPPETS, sqlFunctions } = load(resolve(root, "src/sql/complete.ts"));
 const { buildTableStatements } = load(resolve(root, "src/sql/tableDesign.ts"));
 const { reorderMysqlColumns } = load(resolve(root, "src/sql/columnOrder.ts"));
+const { collectDrafts, parseDrafts } = load(resolve(root, "src/sql/drafts.ts"));
+const { moveTab, retainedTabs, selectPane, togglePin } = load(resolve(root, "src/sql/tabLayout.ts"));
+
+test("pinned SQL tabs survive group close and remain grouped when reordered", () => {
+  const tabs = ["a", "b", "c"].map(id => ({ id }));
+  const pinned = togglePin(tabs, "c");
+  assert.deepEqual(pinned.map(t => t.id), ["c", "a", "b"]);
+  assert.deepEqual(retainedTabs(pinned, null).map(t => t.id), ["c"]);
+  assert.deepEqual(retainedTabs(pinned, "b").map(t => t.id), ["c", "b"]);
+  assert.equal(moveTab(pinned, "a", "c"), pinned);
+  assert.deepEqual(moveTab(pinned, "b", "a").map(t => t.id), ["c", "b", "a"]);
+  assert.deepEqual(retainedTabs(togglePin(pinned, "c"), null), []);
+});
+
+test("changing focus keeps pane positions and replaces only the focused document", () => {
+  for (const direction of ["right", "down"]) {
+    const split = { first: "a", second: "b", direction };
+    assert.equal(selectPane(split, "a", "b"), split);
+    assert.deepEqual(selectPane(split, "b", "c"), { ...split, second: "c" });
+    assert.deepEqual(selectPane(split, "a", "c"), { ...split, first: "c" });
+  }
+});
+
+test("SQL recovery preserves Unicode, tab order and cursor without live session data", () => {
+  const first = { title: "a.sql", sql: "SELECT N'سلام'\n", savedSql: "", database: "Exam",
+    line: 2, column: 1, connectionId: "session", filePath: "private.sql", resultSets: ["private"] };
+  const drafts = collectDrafts([first, { ...first, savedSql: first.sql }, { ...first, title: "b.sql", sql: "", savedSql: null }],
+    [{ id: "session", name: "Test", host: "localhost", port: 1433, password: "secret" }]);
+  const data = JSON.stringify(drafts);
+  assert.doesNotMatch(data, /session|private|secret/);
+  assert.deepEqual(parseDrafts(data), [
+    { title: "a.sql", sql: first.sql, database: "Exam", line: 2, column: 1, target: "Test / localhost:1433" },
+    { title: "b.sql", sql: "", database: "Exam", line: 2, column: 1, target: "Test / localhost:1433" },
+  ]);
+});
+
+test("SQL recovery rejects corrupt draft data", () => {
+  for (const raw of ["{", "null", "[{}]", "[null]"]) assert.throws(() => parseDrafts(raw));
+});
 const remote = {
   ...emptyCatalog("mssql"), database: "Archive", databases: ["Main", "Archive"],
   tables: [{ schema: "audit", name: "Events", kind: "table" }],
@@ -165,4 +204,19 @@ test("MySQL reordering validates metadata and handles escaped identifiers and co
   assert.throws(() => reorderMysqlColumns("db", "t", ["missing", "c"], create), /Table columns changed/);
   assert.throws(() => reorderMysqlColumns("db", "t", ["c", "c"], create), /Table columns changed/);
   assert.throws(() => reorderMysqlColumns("db", "t", ["c"], ""), /definitions could not be read/);
+});
+const { dropObjectSql } = load(resolve(root, "src/types.ts"));
+test("drop statements qualify and escape table and procedure identifiers", () => {
+  const table = { kind: "table", schema: "Ex]am", name: "Qu]iz" };
+  assert.equal(dropObjectSql("mssql", "Academy", table), "DROP TABLE [Ex]]am].[Qu]]iz];");
+  const procedure = { kind: "procedure", schema: "public", name: 'Get"Quiz' };
+  assert.equal(dropObjectSql("postgres", "Academy", procedure), 'DROP PROCEDURE "public"."Get""Quiz";');
+  assert.equal(dropObjectSql("mysql", "A`B", procedure), 'DROP PROCEDURE `A``B`.`Get"Quiz`;');
+  assert.equal(dropObjectSql("mssql", "Academy", procedure), 'DROP PROCEDURE [public].[Get"Quiz];');
+});
+test("drop rejects unsupported kinds and ambiguous targets", () => {
+  const object = { kind: "table", schema: "dbo", name: "Quiz" };
+  for (const change of [{ kind: "view" }, { schema: "" }, { name: "Quiz\nGO\n" }]) {
+    assert.throws(() => dropObjectSql("mssql", "Academy", { ...object, ...change }));
+  }
 });

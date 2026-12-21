@@ -12,37 +12,16 @@ export function ServerIcon({ size = 16 }: IconProps) {
   );
 }
 
-export function SqlServerLogo({ size = 16 }: IconProps) {
-  return (
-    <svg className="engine-logo engine-logo-sqlserver" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <ellipse cx="8" cy="4.1" rx="4.8" ry="1.9" fill="#f6d7d8" stroke="#a72a2f" strokeWidth="0.9" />
-      <path d="M3.2 4.1v7.4c0 1.05 2.15 1.9 4.8 1.9s4.8-.85 4.8-1.9V4.1" fill="#fbefef" stroke="#a72a2f" strokeWidth="0.9" />
-      <path d="M3.2 7.4c0 1.05 2.15 1.9 4.8 1.9s4.8-.85 4.8-1.9M3.2 10.1c0 1.05 2.15 1.9 4.8 1.9s4.8-.85 4.8-1.9" fill="none" stroke="#bf3b40" strokeWidth="0.8" />
-    </svg>
-  );
+export function SqlServerLogo({ size = 20 }: IconProps) {
+  return <img src="/engines/microsoftsqlserver.svg" width={size} height={size} alt="" draggable={false} />;
 }
 
-export function PostgreSqlLogo({ size = 16 }: IconProps) {
-  return (
-    <svg className="engine-logo engine-logo-postgres" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M6.1 1.8c-1.8.2-3.1 1.7-3 3.6.1 1-.2 1.5-.8 2.1-.4.4-.4 1 0 1.4.4.4 1 .5 1.5.2.2.8.6 1.5 1.2 2 .4.3.6.8.6 1.3v1.5H7V12c0-.4.3-.7.7-.7h.6c.4 0 .7.3.7.7v1.9h1.4v-1.7c0-.6.2-1.1.7-1.5l.7-.6c.9-.8 1.3-2 1.1-3.3-.3-2.5-2.1-4.7-4.7-5H6.1Z" fill="#336791" />
-      <path d="M3 7.2c-.5-.2-.9 0-1 .4-.1.5.2.9.8 1l.6.1" fill="none" stroke="#dbeaf7" strokeWidth="0.75" strokeLinecap="round" />
-      <path d="M10.8 6.8c.7-.3 1.3-.2 1.7.2.3.4.3.9-.1 1.3l-.8.7" fill="none" stroke="#dbeaf7" strokeWidth="0.75" strokeLinecap="round" />
-      <circle cx="8.8" cy="5.1" r="0.55" fill="#fff" />
-      <path d="M9.3 5.1h.8" stroke="#fff" strokeWidth="0.7" strokeLinecap="round" />
-    </svg>
-  );
+export function PostgreSqlLogo({ size = 20 }: IconProps) {
+  return <img src="/engines/postgresql.svg" width={size} height={size} alt="" draggable={false} />;
 }
 
-export function MySqlLogo({ size = 16 }: IconProps) {
-  return (
-    <svg className="engine-logo engine-logo-mysql" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M2.1 11.3c1.7-.5 2.9-1.6 3.7-3.3.6-1.3 1.1-2.6 2.5-3.1 1.3-.5 2.6.1 3.4 1.2.5.7 1 1.4 1.8 1.7.5.2 1 .2 1.5.1-.6.9-1.5 1.3-2.6 1.2-1-.1-1.8-.6-2.4-1.4-.9 1.5-2 2.5-3.5 3.2-1.4.6-2.9.9-4.4.4Z" fill="#00758f" />
-      <path d="M9.1 4.8c.8-.8 1.8-1.1 2.9-1" fill="none" stroke="#f29111" strokeWidth="0.9" strokeLinecap="round" />
-      <path d="M11.6 3.7l1.1.2-.5.9" fill="none" stroke="#f29111" strokeWidth="0.9" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="11.2" cy="6.4" r="0.45" fill="#f29111" />
-    </svg>
-  );
+export function MySqlLogo({ size = 20 }: IconProps) {
+  return <img src="/engines/mysql.svg" width={size} height={size} alt="" draggable={false} />;
 }
 
 export function DatabaseIcon({ size = 16 }: IconProps) {

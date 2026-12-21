@@ -18,6 +18,10 @@ use crate::state::{DbState, Session};
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectPayload {
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub saved_profile_id: Option<String>,
     pub engine: EngineKind,
     pub name: String,
     pub host: String,
@@ -32,12 +36,19 @@ pub struct ConnectPayload {
     pub ssl: bool,
 }
 
-#[tauri::command]
-pub async fn connect(
-    history: State<'_, HistoryDb>,
-    state: State<'_, DbState>,
-    payload: ConnectPayload,
-) -> Result<ConnectResponse, String> {
+async fn profile_task<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(task).await.map_err(|_| "Profile operation failed.")?
+}
+
+async fn connection_credentials(app: AppHandle, mut payload: ConnectPayload) -> Result<Credentials, String> {
+    if let Some(id) = payload.saved_profile_id.take().filter(|_| payload.password.is_empty()) {
+        payload = profile_task(move || {
+            payload.password = profiles::password(&app, &id, &payload)?;
+            Ok(payload)
+        }).await?;
+    }
     let host = payload.host.trim().to_string();
     let username = payload.username.trim().to_string();
     if host.is_empty() {
@@ -55,19 +66,92 @@ pub async fn connect(
         payload.port
     };
     let database = default_database(payload.engine, &payload.database);
-    let creds = Credentials {
+    Ok(Credentials {
         engine: payload.engine,
-        host: host.clone(),
+        host,
         port,
-        username: username.clone(),
+        username,
         password: payload.password,
         windows_auth: payload.windows_auth,
-        database: database.clone(),
+        database,
         trust_cert: payload.trust_cert,
         encrypt: payload.encrypt,
         ssl: payload.ssl,
-    };
-    let mut conn = match crate::db::open(&creds).await {
+    })
+}
+
+// Return only diagnostic categories, never driver text containing user input.
+const DATABASE_UNAVAILABLE: &str = "Database unavailable. Check its name and access permissions.";
+
+fn test_connection_error(reason: &str) -> &'static str {
+    let message = reason.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| message.contains(word));
+    if has(&["timeout", "timed out", "10060"]) {
+        "Connection timed out. Check the network and firewall."
+    } else if has(&["unknown database", "cannot open database", "3d000", "1049"]) {
+        DATABASE_UNAVAILABLE
+    } else if has(&["login failed", "authentication failed", "access denied", "18456", "1045", "28p01", "28000"]) {
+        "Authentication failed. Check the login and authentication method."
+    } else if has(&["certificate", "tls", "ssl"]) {
+        "Secure connection failed. Check the certificate and encryption settings."
+    } else if has(&["refused", "10061", "111)"]) {
+        "Connection refused. Check the port and database service."
+    } else if has(&["network is unreachable", "network unreachable", "10051", "10065", "no route to host", "failed to lookup", "11001"]) {
+        "Network unavailable. Check the hostname, DNS and network connection."
+    } else {
+        "Cannot reach or connect to the server. Check the host, network and connection settings."
+    }
+}
+
+async fn open_connection(creds: &Credentials) -> Result<crate::db::EngineConn, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(25), crate::db::open(creds))
+        .await
+        .map_err(|_| "Connection timed out. Check the network and firewall.")?
+        .map_err(|error| test_connection_error(&error).to_string())
+}
+
+#[tauri::command]
+pub async fn test_connection(app: AppHandle, payload: ConnectPayload) -> Result<(), String> {
+    let creds = connection_credentials(app, payload).await?;
+    open_connection(&creds).await.map(drop)
+}
+
+#[cfg(test)]
+#[test]
+fn test_connection_diagnostics() {
+    for (reason, category) in [
+        ("Login failed for user secret", "Authentication"),
+        ("Access denied for user secret", "Authentication"),
+        ("Connection refused secret", "Connection refused"),
+        ("os error 10051 secret", "Network unavailable"),
+        ("28P01 secret", "Authentication"),
+        ("Connection timed out secret", "Connection timed out"),
+        ("TLS certificate secret", "Secure connection"),
+        ("unknown database secret", "Database unavailable"),
+        ("secret", "Cannot reach"),
+    ] {
+        let message = test_connection_error(reason);
+        assert!(message.starts_with(category));
+        assert!(!message.contains("secret"));
+    }
+}
+
+#[tauri::command]
+pub async fn connect(
+    app: AppHandle,
+    history: State<'_, HistoryDb>,
+    state: State<'_, DbState>,
+    payload: ConnectPayload,
+) -> Result<ConnectResponse, String> {
+    let read_only = payload.read_only;
+    let name = payload.name.clone();
+    let creds = connection_credentials(app, payload).await?;
+    let engine = creds.engine;
+    let host = creds.host.clone();
+    let port = creds.port;
+    let database = creds.database.clone();
+    let username = creds.username.clone();
+    let mut conn = match open_connection(&creds).await {
         Ok(conn) => conn,
         Err(error) => {
             history.note(
@@ -75,7 +159,7 @@ pub async fn connect(
                 "connect",
                 &format!(
                     "Failed to connect to {} {}:{}. {error}",
-                    history::engine_label(payload.engine),
+                    history::engine_label(engine),
                     host,
                     port
                 ),
@@ -94,8 +178,9 @@ pub async fn connect(
         }
     };
     let id = Uuid::new_v4().to_string();
-    let name = display_name(&payload.name, &host, port);
+    let name = display_name(&name, &host, port);
     let session = Arc::new(Session {
+        read_only,
         creds,
         conn: Mutex::new(conn),
         active_cancel: StdMutex::new(None),
@@ -107,7 +192,7 @@ pub async fn connect(
         "connect",
         &format!(
             "Connected to {} {}:{} as {}.",
-            history::engine_label(payload.engine),
+            history::engine_label(engine),
             host,
             port,
             username
@@ -117,7 +202,7 @@ pub async fn connect(
     Ok(ConnectResponse {
         id,
         name,
-        engine: payload.engine,
+        engine,
         host,
         port,
         username,
@@ -162,6 +247,19 @@ pub async fn list_databases(
         // A network outage can leave a socket half-open without a usable
         // transport error. Manual refresh must not reuse that socket.
         *conn = crate::db::EngineConn::Closed;
+        let mut creds = creds;
+        *conn = match open_connection(&creds).await {
+            Err(error) if error == DATABASE_UNAVAILABLE && creds.database != default_database(creds.engine, "") => {
+                // Discover alternatives without changing the database selected in any tab.
+                creds.database = default_database(creds.engine, "");
+                open_connection(&creds).await?
+            }
+            result => result?,
+        };
+        return tokio::time::timeout(std::time::Duration::from_secs(25), crate::db::list_databases(&mut conn, &creds))
+            .await
+            .map_err(|_| "Database list timed out. Check the network and reconnect.")?
+            .map_err(|error| test_connection_error(&error).to_string());
     }
     crate::db::list_databases(&mut conn, &creds).await
 }
@@ -220,6 +318,9 @@ pub async fn create_database(
     collation: Option<String>,
 ) -> Result<Vec<String>, String> {
     let session = session(&state, &connection_id).await?;
+    if session.read_only {
+        return Err("Read-only connection. This operation is disabled.".into());
+    }
     let creds = session.creds.clone();
     let mut conn = session.conn.lock().await;
     let result =
@@ -243,6 +344,9 @@ pub async fn rename_object(
     new_name: String,
 ) -> Result<String, String> {
     let session = session(&state, &connection_id).await?;
+    if session.read_only {
+        return Err("Read-only connection. This operation is disabled.".into());
+    }
     let creds = session.creds.clone();
     let mut conn = session.conn.lock().await;
     let result = crate::db::rename_object(
@@ -301,6 +405,9 @@ pub async fn full_backup(
     path: String,
 ) -> Result<(), String> {
     let session = session(&state, &connection_id).await?;
+    if session.read_only {
+        return Err("Read-only connection. This operation is disabled.".into());
+    }
     let mut conn = session.conn.lock().await;
     crate::db::full_backup(&mut conn, &session.creds, &database, &path).await
 }
@@ -567,6 +674,9 @@ pub async fn execute_sql(
             return Err(error);
         }
     };
+    if session.read_only && (update_routines.unwrap_or(false) || !crate::db::guard::read_only_select(&sql)) {
+        return Err("Read-only connection. Only a single SELECT is allowed.".into());
+    }
     let database = database.trim();
     let (sql, updated_routines) = if update_routines.unwrap_or(false) {
         let (sql, count) = crate::db::routine_update_sql(session.creds.engine, &sql)?;
@@ -842,6 +952,9 @@ pub async fn rollback_history(
         return Err("This history entry has no backup to roll back.".into());
     }
     let session = session(&state, &connection_id).await?;
+    if session.read_only {
+        return Err("Read-only connection. This operation is disabled.".into());
+    }
     let creds = session.creds.clone();
     let server = format!("{}:{}", creds.host, creds.port);
     if server != detail.query.server || history::engine_label(creds.engine) != detail.query.engine {
@@ -951,6 +1064,9 @@ pub async fn parse_sql(
         return Err("The query is empty.".into());
     }
     let session = session(&state, &connection_id).await?;
+    if session.read_only && !crate::db::guard::read_only_select(&sql) {
+        return Err("Read-only connection. Only a single SELECT is allowed.".into());
+    }
     let creds = session.creds.clone();
     let started = Instant::now();
     let database = database.trim();
@@ -970,18 +1086,37 @@ pub async fn parse_sql(
 }
 
 #[tauri::command]
-pub fn load_profiles(app: AppHandle) -> Result<Vec<Profile>, String> {
-    profiles::load(&app)
+pub async fn load_profiles(app: AppHandle) -> Result<Vec<Profile>, String> {
+    profile_task(move || profiles::load(&app)).await
 }
 
 #[tauri::command]
-pub fn save_profile(app: AppHandle, profile: Profile) -> Result<Profile, String> {
-    profiles::save_one(&app, profile)
+pub async fn save_profile(
+    app: AppHandle, state: State<'_, DbState>, connection_id: String, mut profile: Profile,
+) -> Result<Profile, String> {
+    let connected = session(&state, &connection_id).await?;
+    let creds = &connected.creds;
+    profile.read_only = connected.read_only;
+    profile.engine = creds.engine;
+    profile.username = creds.username.clone();
+    profile.host = creds.host.clone();
+    profile.port = creds.port;
+    profile.windows_auth = creds.windows_auth;
+    profile.trust_cert = creds.trust_cert;
+    profile.ssl = creds.ssl;
+    profile.encrypt = creds.encrypt;
+    profile.password = if profile.remember_password { creds.password.clone() } else { String::new() };
+    profile_task(move || profiles::save_one(&app, profile)).await
 }
 
 #[tauri::command]
-pub fn delete_profile(app: AppHandle, id: String) -> Result<(), String> {
-    profiles::delete(&app, &id)
+pub async fn organize_profiles(app: AppHandle, changes: Vec<profiles::Organization>) -> Result<Vec<Profile>, String> {
+    profile_task(move || profiles::organize(&app, changes)).await
+}
+
+#[tauri::command]
+pub async fn delete_profile(app: AppHandle, id: String) -> Result<(), String> {
+    profile_task(move || profiles::delete(&app, &id)).await
 }
 
 fn remember(

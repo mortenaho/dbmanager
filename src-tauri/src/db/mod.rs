@@ -273,7 +273,7 @@ pub async fn rename_object(
             }
             rename_database(conn, creds, &database, &new_name).await
         }
-        "table" => {
+        "table" | "procedure" => {
             if database.is_empty() {
                 return Err("Choose a database first.".into());
             }
@@ -290,10 +290,24 @@ pub async fn rename_object(
             } else {
                 schema.trim()
             };
-            rename_table(conn, creds, database, schema, &name, &new_name).await?;
+            match (kind, &mut *conn) {
+                ("procedure", EngineConn::Postgres(clients)) => {
+                    let client = postgres::ensure(clients, creds, database).await?;
+                    // Without a signature PostgreSQL rejects ambiguous overloads.
+                    let sql = format!(
+                        "ALTER PROCEDURE {}.{} RENAME TO {}",
+                        quote_pg(schema), quote_pg(&name), quote_pg(&new_name)
+                    );
+                    client.batch_execute(&sql).await.map_err(|e| e.to_string())?;
+                }
+                ("procedure", EngineConn::Mysql(_)) => {
+                    return Err("MySQL cannot rename a stored procedure directly.".into());
+                }
+                _ => rename_table(conn, creds, database, schema, &name, &new_name).await?,
+            }
             Ok("Object renamed.".into())
         }
-        _ => Err("Choose a database or a table.".into()),
+        _ => Err("Choose a database, table or procedure.".into()),
     }
 }
 
@@ -999,11 +1013,15 @@ pub async fn execute_on(
                 return Err("Connection is closed.".into());
             }
         };
-        match apply(conn, outcome) {
-            Ok(response) => return Ok(response),
-            Err(error) if attempt == 0 && mark_for_reconnect(conn, &error) => continue,
-            Err(error) => return Err(error),
-        }
+        // The server may have applied the statement before a transport failure.
+        // Reconnect on the next explicit request, never replay a submitted batch.
+        return apply(conn, outcome).map_err(|error| {
+            if mark_for_reconnect(conn, &error) {
+                format!("Connection lost. Execution outcome unknown. Verify before retrying. {error}")
+            } else {
+                error
+            }
+        });
     }
     Err("Connection is closed.".into())
 }

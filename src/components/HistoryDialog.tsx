@@ -110,7 +110,7 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
   }
 
   async function removeSelected() {
-    if (selectedId == null) return;
+    if (selectedId == null || !window.confirm("Delete this history entry, its results and row backups?")) return;
     try {
       await deleteHistory(selectedId);
       setQueries((current) => current.filter((item) => item.id !== selectedId));

@@ -39,6 +39,9 @@ rust_decimal = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 ureq = { version = "2.12", default-features = false, features = ["native-tls", "json"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2.0.1", features = ["v2_40"] }
 

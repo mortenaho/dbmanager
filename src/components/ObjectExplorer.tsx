@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { ExplorerResults } from "./ExplorerResults";
+import { pinKey, profileKey, qualified, readPins, sameObject, type Location } from "../sql/explorer";
 import { executeSql, listColumns, listObjects } from "../api";
 import {
   errorText,
@@ -14,6 +16,7 @@ import {
   BackupIcon,
   ColumnIcon,
   DatabaseIcon,
+  DeleteIcon,
   DesignIcon,
   DisconnectIcon,
   FolderIcon,
@@ -41,6 +44,8 @@ import { SchemaDialog, type SchemaAction } from "./SchemaDialog";
 import { schemaCatalogSql, type SchemaInfo } from "../sql/schemas";
 
 type Props = {
+  current: { connectionId: string; database: string } | null;
+  onInsert: (source: Location, x: number, y: number) => void;
   width: number;
   connections: Connection[];
   filter: string;
@@ -53,7 +58,8 @@ type Props = {
   onSelectTop: (connectionId: string, database: string, sql: string, title?: string) => void;
   onSelectContext: (connectionId: string, database: string) => void;
   onRenameDatabase: (connectionId: string, database: string) => void;
-  onRenameTable: (connectionId: string, database: string, schema: string, name: string) => void;
+  onDropObject: (connection: Connection, database: string, object: DbObject) => void;
+  onRenameObject: (connectionId: string, database: string, object: DbObject) => void;
   onCreateDatabase: (connectionId: string) => void;
   onFullBackup: (connectionId: string, database: string) => void;
   onDesignTable: (connectionId: string, database: string, schema: string, name: string) => void;
@@ -79,7 +85,56 @@ type MenuState = {
   items: Array<{ label: string; icon: ReactNode; action: () => void }>;
 };
 
+export type ObjectActions = Pick<Props,
+  "onNewQuery" | "onSelectTop" | "onDesignTable" | "onRenameObject" | "onDropObject" | "onScriptRoutine" | "onGenerateScript"
+>;
+
+export function objectMenu(
+  connection: Connection, database: string, folder: ObjectFolder, object: DbObject, actions: ObjectActions,
+): MenuState["items"] {
+  const { id, engine } = connection;
+  const { schema, name } = object;
+  const routine = folder === "procedure" || folder === "function";
+  const script = (mode: "create" | "insert" | "both" | "schema") =>
+    actions.onGenerateScript(id, database, object, mode);
+  const items: MenuState["items"] = [];
+  if (folder === "table") {
+    items.push({ label: "Design", icon: <DesignIcon />, action: () => actions.onDesignTable(id, database, schema, name) });
+  }
+  items.push({
+    label: "Edit / Script as CREATE", icon: <ScriptIcon />,
+    action: () => routine ? actions.onScriptRoutine(id, database, object) : script("create"),
+  });
+  if (!routine || engine === "mssql" || (folder === "procedure" && engine === "postgres")) {
+    items.push({ label: "Rename", icon: <RenameIcon />, action: () => actions.onRenameObject(id, database, object) });
+  }
+  if (!routine) {
+    items.push({
+      label: engine === "mssql" ? "Select Top 1000 Rows" : "Select First 1000 Rows",
+      icon: <SelectRowsIcon />,
+      action: () => actions.onSelectTop(id, database, selectTopSql(engine, schema, name), objectTabTitle(engine, schema, name)),
+    });
+  }
+  if (folder === "table") {
+    items.push(
+      { label: "Script as INSERT", icon: <InsertIcon />, action: () => script("insert") },
+      { label: "Script as CREATE and INSERT", icon: <ScriptBothIcon />, action: () => script("both") },
+      { label: "Generate Script...", icon: <ScriptIcon />, action: () => script("schema") },
+    );
+  }
+  items.push({ label: "New Query", icon: <NewQueryIcon />, action: () => actions.onNewQuery(id, database) });
+  if ((folder === "table" || folder === "procedure") && object.kind === folder) {
+    items.push({
+      label: folder === "table" ? "Delete Table..." : "Delete Stored Procedure...",
+      icon: <DeleteIcon />,
+      action: () => actions.onDropObject(connection, database, object),
+    });
+  }
+  return connection.readOnly ? items.filter(item => item.label !== "Rename" && !item.label.startsWith("Delete ")) : items;
+}
+
 export function ObjectExplorer({
+  current, onInsert,
   width,
   connections,
   filter,
@@ -92,7 +147,8 @@ export function ObjectExplorer({
   onSelectTop,
   onSelectContext,
   onRenameDatabase,
-  onRenameTable,
+  onRenameObject,
+  onDropObject,
   onCreateDatabase,
   onFullBackup,
   onDesignTable,
@@ -102,6 +158,14 @@ export function ObjectExplorer({
 }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState("");
+  const [pins, setPins] = useState(readPins);
+  const [dependency, setDependency] = useState<Location | null>(null);
+  const [notice, setNotice] = useState("");
+  const versions = useRef(new Map<string, number>());
+  const revealId = useRef("");
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  useEffect(() => setPins(readPins()), [reloadKey]);
   const [objects, setObjects] = useState<Record<string, DbObject[]>>({});
   const [schemas, setSchemas] = useState<Record<string, SchemaInfo[]>>({});
   const [schemaAction, setSchemaAction] = useState<SchemaAction | null>(null);
@@ -176,69 +240,60 @@ export function ObjectExplorer({
     });
   }
 
-  async function loadObjects(connection: Connection, database: string, force = false) {
-    const key = `${connection.id}:${database}`;
-    if (!force && (objectsRef.current[key] || loadingRef.current.has(key))) return;
+  async function request<T>(key: string, fetch: () => Promise<T>, apply: (data: T) => void) {
+    const version = (versions.current.get(key) || 0) + 1;
+    versions.current.set(key, version);
     loadingRef.current = new Set(loadingRef.current).add(key);
     setLoading(loadingRef.current);
+    setErrors(old => ({ ...old, [key]: "" }));
     try {
-      const rows = await listObjects(connection.id, database);
-      setObjects((current) => {
-        const next = { ...current, [key]: rows };
-        objectsRef.current = next;
-        return next;
-      });
-      setErrors((current) => {
-        const next = { ...current };
-        delete next[key];
-        return next;
-      });
+      const data = await fetch();
+      if (versions.current.get(key) === version) apply(data);
     } catch (reason) {
-      setErrors((current) => ({ ...current, [key]: errorText(reason) }));
+      if (versions.current.get(key) === version) setErrors(old => ({ ...old, [key]: errorText(reason) }));
     } finally {
-      setLoading((current) => {
-        const next = new Set(current);
-        next.delete(key);
-        loadingRef.current = next;
-        return next;
-      });
+      if (versions.current.get(key) === version) {
+        loadingRef.current = new Set(loadingRef.current);
+        loadingRef.current.delete(key);
+        setLoading(loadingRef.current);
+      }
     }
+  }
+
+  function loadObjects(connection: Connection, database: string, force = false, folder?: string) {
+    const key = connection.id + ":" + database;
+    if (!force && (objectsRef.current[key] || loadingRef.current.has(key))) return;
+    const branch = folder ? folderKey(key, folder) : key;
+    const generation = versions.current.get(key);
+    return request(branch, () => listObjects(connection.id, database), data => {
+      if (folder && generation !== versions.current.get(key)) return;
+      const fetchedAt = new Date().toLocaleString();
+      const fresh = data.filter(o => !folder || o.kind === folder).map(o => ({ ...o, fetchedAt }));
+      const previous = objectsRef.current[key] || [];
+      const next = folder ? previous.filter(o => o.kind !== folder).concat(fresh) : fresh;
+      objectsRef.current = { ...objectsRef.current, [key]: next };
+      setObjects(objectsRef.current);
+      for (const object of previous) {
+        const id = objectId(key, object);
+        if (selectedRef.current !== id && !selectedRef.current.startsWith(id + ":")) continue;
+        if (!next.some(o => sameObject(o, object))) setSelected(folderKey(key, object.kind));
+      }
+      if (force) for (const object of fresh) {
+        if (expandedRef.current.has(objectId(key, object))) loadColumns(connection, database, object, true);
+      }
+    });
   }
 
   async function loadSchemas(connection: Connection, database: string) {
     if (connection.engine === "mysql") return;
     const key = `schemas:${connection.id}:${database}`;
-    if (loadingRef.current.has(key)) return;
-    loadingRef.current = new Set(loadingRef.current).add(key);
-    setLoading(loadingRef.current);
-    setErrors((current) => { const next = { ...current }; delete next[key]; return next; });
-    try {
+    return request(key, async () => {
       const result = await executeSql(connection.id, database, schemaCatalogSql(connection.engine), 10000);
-      const failed = result.messages.find((message) => message.level === "error");
+      const failed = result.messages.find(message => message.level === "error");
       if (failed) throw new Error(failed.text);
-      setSchemas((current) => ({ ...current, [`${connection.id}:${database}`]:
-        (result.resultSets[0]?.rows ?? []).map((row) => ({ name: row[0] ?? "", owner: row[1] ?? "" })) }));
-    } catch (reason) {
-      setErrors((current) => ({ ...current, [key]: errorText(reason) }));
-    } finally {
-      loadingRef.current = new Set(loadingRef.current);
-      loadingRef.current.delete(key);
-      setLoading(loadingRef.current);
-    }
+      return (result.resultSets[0]?.rows ?? []).map(row => ({ name: row[0] ?? "", owner: row[1] ?? "" }));
+    }, rows => setSchemas(old => ({ ...old, [connection.id + ":" + database]: rows })));
   }
-
-  useEffect(() => {
-    const term = filter.trim();
-    if (!term) return;
-    const handle = window.setTimeout(() => {
-      for (const connection of connectionsRef.current) {
-        for (const database of connection.databases) {
-          void loadObjects(connection, database);
-        }
-      }
-    }, 200);
-    return () => window.clearTimeout(handle);
-  }, [filter, connections]);
 
   useEffect(() => {
     if (reloadKey === 0) return;
@@ -246,29 +301,22 @@ export function ObjectExplorer({
     setColumns({});
     for (const connection of connectionsRef.current) {
       for (const database of connection.databases) {
-        if (expandedRef.current.has(`db:${connection.id}:${database}`)) {
+        const details = shownFolder.current;
+        if (expandedRef.current.has(`db:${connection.id}:${database}`) ||
+            (details?.connectionId === connection.id && details.database === database)) {
           void loadObjects(connection, database, true);
         }
       }
     }
   }, [reloadKey]);
 
-  async function loadColumns(connection: Connection, database: string, object: DbObject) {
-    const key = `${connection.id}:${database}:${object.schema}.${object.name}`;
-    if (columns[key] || loading.has(key)) return;
-    setLoading((current) => new Set(current).add(key));
-    try {
-      const rows = await listColumns(connection.id, database, object.schema, object.name);
-      setColumns((current) => ({ ...current, [key]: rows }));
-    } catch (reason) {
-      setErrors((current) => ({ ...current, [key]: errorText(reason) }));
-    } finally {
-      setLoading((current) => {
-        const next = new Set(current);
-        next.delete(key);
-        return next;
-      });
-    }
+  function loadColumns(connection: Connection, database: string, object: DbObject, force = false) {
+    const key = objectId(connection.id + ":" + database, object);
+    if (!force && (columns[key] || loadingRef.current.has(key))) return;
+    return request(key, () => listColumns(connection.id, database, object.schema, object.name), rows => {
+      setColumns(old => ({ ...old, [key]: rows }));
+      if (selectedRef.current.startsWith(key + ":") && !rows.some(c => key + ":" + c.name === selectedRef.current)) setSelected(key);
+    });
   }
 
   function openMenu(event: MouseEvent, items: MenuState["items"]) {
@@ -280,12 +328,11 @@ export function ObjectExplorer({
     setMenu({ x, y, items });
   }
 
-  const needle = filter.trim().toLowerCase();
+  const searching = Boolean(filter.trim() || dependency);
   const rows = useMemo(
     () =>
       buildTree({
         connections,
-        needle,
         expanded,
         objects,
         schemas,
@@ -293,16 +340,20 @@ export function ObjectExplorer({
         loading,
         errors,
       }),
-    [columns, connections, errors, expanded, loading, needle, objects, schemas],
+    [columns, connections, errors, expanded, loading, objects, schemas],
   );
   const treeRef = useRef<HTMLDivElement>(null);
   const [startIndex, setStartIndex] = useState(0);
   const [viewport, setViewport] = useState(480);
 
   useEffect(() => {
-    setStartIndex(0);
-    if (treeRef.current) treeRef.current.scrollTop = 0;
-  }, [needle]);
+    if (!revealId.current || searching || !treeRef.current) return;
+    const index = rows.findIndex(row => row.id === revealId.current);
+    if (index < 0) return;
+    treeRef.current.scrollTop = Math.max(0, index * TREE_ROW - viewport / 2);
+    treeRef.current.focus();
+    revealId.current = "";
+  }, [rows, searching, viewport]);
 
   useEffect(() => {
     const node = treeRef.current;
@@ -314,8 +365,8 @@ export function ObjectExplorer({
     return () => observer.disconnect();
   }, [connections.length]);
 
-  const start = needle ? 0 : clampTreeStart(rows.length, startIndex, viewport);
-  const visibleCount = needle ? rows.length : Math.ceil(viewport / TREE_ROW) + TREE_OVERSCAN * 2;
+  const start = clampTreeStart(rows.length, startIndex, viewport);
+  const visibleCount = Math.ceil(viewport / TREE_ROW) + TREE_OVERSCAN * 2;
   const visible = rows.slice(start, start + visibleCount);
 
   function publishDetails(
@@ -349,13 +400,58 @@ export function ObjectExplorer({
     }, false);
   }, [connections, objects]);
 
+  function reveal(location: Location, catalog?: DbObject[]) {
+    const { connection, database, object, column } = location;
+    const key = connection.id + ":" + database;
+    const db = "db:" + key;
+    const schema = object.kind === "schema";
+    const folder = schema ? "schemas:" + key : folderKey(key, object.kind);
+    const id = objectId(key, object);
+    const path = ["server:" + connection.id, db];
+    if (schema) {
+      if (connection.engine !== "mysql") {
+        path.push(folder);
+        void loadSchemas(connection, database);
+      }
+    } else {
+      path.push(folder);
+      if (column) { path.push(id); loadColumns(connection, database, object); }
+    }
+    if (catalog) {
+      const fetchedAt = new Date().toLocaleString();
+      setObjects(old => ({ ...old, [key]: catalog.map(o => ({ ...o, fetchedAt })) }));
+    } else void loadObjects(connection, database);
+    revealId.current = schema ? connection.engine === "mysql" ? db : folder + ":" + object.name : column ? id + ":" + column : id;
+    setSelected(revealId.current);
+    setExpanded(old => new Set([...old, ...path]));
+    onSelectContext(connection.id, database);
+    onFilter("");
+    setDependency(null);
+  }
+
+  function refresh(item?: TreeItem) {
+    if (!item) return;
+    const node = item.kind;
+    if (node.type === "server") refreshConnection(node.connection.id);
+    else if (node.type === "schemas" || node.type === "schema") void loadSchemas(node.connection, node.database);
+    else if (node.type === "folder") void loadObjects(node.connection, node.database, true, node.folder);
+    else if (node.type === "database") void loadObjects(node.connection, node.database, true);
+    else if (node.type === "column" || node.type === "object") {
+      if (node.type === "column" || item.open) loadColumns(node.connection, node.database, node.object, true);
+      else void loadObjects(node.connection, node.database, true, node.object.kind);
+    }
+  }
+
   function onRowClick(item: TreeItem) {
-    setSelected(item.id);
-    if (!item.canExpand) {
-      if (item.kind.type === "object") onSelectContext(item.kind.connection.id, item.kind.database);
-      if (item.kind.type === "schema") onSelectContext(item.kind.connection.id, item.kind.database);
+    treeRef.current?.focus({ preventScroll: true });
+    if (item.tone === "error") {
+      const key = item.id.slice(6);
+      refresh(rows.find(row => row.id === key || row.id === "db:" + key));
       return;
     }
+    if ("database" in item.kind) onSelectContext(item.kind.connection.id, item.kind.database);
+    setSelected(item.id);
+    if (!item.canExpand) return;
     const opening = !item.open;
     toggle(item.id);
     if (item.kind.type === "server") {
@@ -406,7 +502,7 @@ export function ObjectExplorer({
         { label: "Generate Scripts...", icon: <ScriptIcon />, action: () => onGenerateScript(connection.id, database, null, "schema") },
         ...(connection.engine === "mssql" ? [{ label: "Full Backup (.bak)...", icon: <BackupIcon />, action: () => onFullBackup(connection.id, database) }] : []),
         { label: "Rename", icon: <RenameIcon />, action: () => onRenameDatabase(connection.id, database) },
-        { label: "Refresh", icon: <RefreshIcon />, action: () => refreshConnection(connection.id) },
+        { label: "Refresh", icon: <RefreshIcon />, action: () => refresh(item) },
       ]);
     } else if (item.kind.type === "folder") {
       const { connection, database, folder, title } = item.kind;
@@ -427,87 +523,36 @@ export function ObjectExplorer({
           icon: folder === "view" ? <ViewIcon /> : folder === "procedure" ? <ProcedureIcon /> : folder === "function" ? <FunctionIcon /> : <TableIcon />,
           action: () => publishDetails(connection, database, folder, title, objects),
         },
-        { label: "Refresh", icon: <RefreshIcon />, action: () => refreshConnection(connection.id) },
+        { label: "Refresh", icon: <RefreshIcon />, action: () => refresh(item) },
       ]);
-    } else if (item.kind.type === "object") {
-      const { connection, database, object, folder } = item.kind;
-      const routine = folder === "procedure" || folder === "function";
-      const topLabel = connection.engine === "mssql" ? "Select Top 1000 Rows" : "Select First 1000 Rows";
-      if (routine) {
-        openMenu(event, [
-          { label: "Edit / Script as CREATE", icon: <ScriptIcon />, action: () => onScriptRoutine(connection.id, database, object) },
-          { label: "Rename", icon: <RenameIcon />, action: () => onRenameTable(connection.id, database, object.schema, object.name) },
-          { label: "New Query", icon: <NewQueryIcon />, action: () => onNewQuery(connection.id, database) },
-        ]);
-        return;
+    } else if (item.kind.type === "object" || item.kind.type === "column") {
+      const node = item.kind;
+      const { connection, database, object } = node;
+      const copy = (text: string) => void navigator.clipboard.writeText(text).catch(() => setNotice("Clipboard unavailable."));
+      const items: MenuState["items"] = [
+        { label: "Copy Name", icon: <ScriptIcon />, action: () => copy(node.type === "column" ? node.column! : object.name) },
+        { label: "Copy Qualified Name", icon: <ScriptIcon />, action: () => copy(qualified(node)) },
+      ];
+      if (node.type === "object") {
+        const profile = profileKey(connection);
+        const index = pins.findIndex(p => p.profile === profile && p.database === database && sameObject(p, object));
+        items.push({ label: index < 0 ? "Pin" : "Unpin", icon: <span>★</span>, action: () => {
+          const next = index < 0 ? [...pins, {profile, database, schema:object.schema, name:object.name, kind:object.kind}] : pins.filter((_,i) => i !== index);
+          try { localStorage.setItem(pinKey, JSON.stringify(next)); setPins(next); }
+          catch { setNotice("Could not save pins."); }
+        }}, { label: "View Dependencies", icon: <ViewIcon />, action: () => setDependency(node) },
+        ...objectMenu(connection, database, node.folder, object, {
+          onNewQuery, onSelectTop, onDesignTable, onRenameObject, onDropObject, onScriptRoutine, onGenerateScript,
+        }));
       }
-      if (folder === "view") {
-        openMenu(event, [
-          {
-            label: topLabel,
-            icon: <SelectRowsIcon />,
-            action: () =>
-              onSelectTop(
-                connection.id,
-                database,
-                selectTopSql(connection.engine, object.schema, object.name),
-                objectTabTitle(connection.engine, object.schema, object.name),
-              ),
-          },
-          { label: "Edit / Script as CREATE", icon: <ScriptIcon />, action: () => onGenerateScript(connection.id, database, object, "create") },
-          { label: "Rename", icon: <RenameIcon />, action: () => onRenameTable(connection.id, database, object.schema, object.name) },
-          { label: "New Query", icon: <NewQueryIcon />, action: () => onNewQuery(connection.id, database) },
-        ]);
-        return;
-      }
-      openMenu(event, [
-        { label: "Design", icon: <DesignIcon />, action: () => onDesignTable(connection.id, database, object.schema, object.name) },
-        { label: "Edit / Script as CREATE", icon: <ScriptIcon />, action: () => onGenerateScript(connection.id, database, object, "create") },
-        { label: "Rename", icon: <RenameIcon />, action: () => onRenameTable(connection.id, database, object.schema, object.name) },
-        {
-          label: topLabel,
-          icon: <SelectRowsIcon />,
-          action: () =>
-            onSelectTop(
-              connection.id,
-              database,
-              selectTopSql(connection.engine, object.schema, object.name),
-              objectTabTitle(connection.engine, object.schema, object.name),
-            ),
-        },
-        { label: "Script as INSERT", icon: <InsertIcon />, action: () => onGenerateScript(connection.id, database, object, "insert") },
-        {
-          label: "Script as CREATE and INSERT",
-          icon: <ScriptBothIcon />,
-          action: () => onGenerateScript(connection.id, database, object, "both"),
-        },
-        {
-          label: "Generate Script...",
-          icon: <ScriptIcon />,
-          action: () => onGenerateScript(connection.id, database, object, "schema"),
-        },
-        { label: "New Query", icon: <NewQueryIcon />, action: () => onNewQuery(connection.id, database) },
-      ]);
+      openMenu(event, items);
     }
   }
 
   function refreshConnection(connectionId: string) {
-    setObjects((current) => {
-      const next = { ...current };
-      Object.keys(next).forEach((key) => {
-        if (key.startsWith(`${connectionId}:`)) delete next[key];
-      });
-      return next;
-    });
-    setColumns((current) => {
-      const next = { ...current };
-      Object.keys(next).forEach((key) => {
-        if (key.startsWith(`${connectionId}:`)) delete next[key];
-      });
-      return next;
-    });
-    for (const connection of connectionsRef.current.filter((item) => item.id === connectionId)) {
+    for (const connection of connectionsRef.current.filter(item => item.id === connectionId)) {
       for (const database of connection.databases) {
+        if (expandedRef.current.has("db:" + connectionId + ":" + database)) void loadObjects(connection, database, true);
         if (expandedRef.current.has(`schemas:${connectionId}:${database}`)) void loadSchemas(connection, database);
       }
     }
@@ -515,9 +560,23 @@ export function ObjectExplorer({
   }
 
   return (
-    <aside className="explorer" style={{ width }}>
+    <aside className="explorer" style={{ width }} onKeyDown={event => {
+      if (event.key === "Escape" && searching) { setDependency(null); onFilter(""); }
+      if (event.key !== "F5" && event.key !== "F2") return;
+      event.stopPropagation();
+      event.preventDefault();
+      if (searching) return;
+      const row = rows.find(row => row.id === selected);
+      if (event.key === "F5") refresh(row);
+      else if (row?.kind.type === "object") {
+        const {connection, database, folder, object} = row.kind;
+        objectMenu(connection, database, folder, object, {
+          onNewQuery, onSelectTop, onDesignTable, onRenameObject, onDropObject, onScriptRoutine, onGenerateScript,
+        }).find(item => item.label === "Rename")?.action();
+      }
+    }}>
       <div className="explorer-caption">
-        <span>Object Explorer</span>
+        <span>Connections</span>
         <div className="explorer-tools">
           <button title="Connect" onClick={onConnect}>
             <PlugIcon />
@@ -525,8 +584,6 @@ export function ObjectExplorer({
           <button
             title="Refresh"
             onClick={() => {
-              setObjects({});
-              setColumns({});
               connections.forEach((connection) => refreshConnection(connection.id));
             }}
           >
@@ -534,24 +591,38 @@ export function ObjectExplorer({
           </button>
         </div>
       </div>
+      <div className="servers-heading">Servers</div>
       <input
         className="explorer-filter"
-        placeholder="Search tables and procedures"
-        title="Find a table or stored procedure by name"
+        type="search"
+        placeholder="Search objects or column:…"
+        title="table: · view: · sp: · function: · column: · schema:"
         value={filter}
-        onChange={(event) => onFilter(event.target.value)}
+        onChange={event => { setDependency(null); onFilter(event.target.value); }}
       />
+      {notice && <button onClick={() => setNotice("")}>{notice} ×</button>}
+      {searching ? <ExplorerResults connections={connections} current={current} filter={filter} dependency={dependency}
+        close={() => { onFilter(""); setDependency(null); }} reveal={reveal} /> :
+        pins.length > 0 && <details className="explorer-pins"><summary>Pinned ({pins.length})</summary>
+          {pins.map((pin,i) => {
+            const connection = connections.find(c => profileKey(c) === pin.profile);
+            return <button key={i} disabled={!connection} onClick={() => connection && reveal({connection,database:pin.database,object:pin})}>
+              {connection?.name || "Disconnected"} / {pin.database} / {pin.schema}.{pin.name} ({pin.kind})
+            </button>;
+          })}
+        </details>}
       <div
         className="tree"
+        tabIndex={0}
+        hidden={searching}
         ref={treeRef}
         onScroll={(event) => {
-          if (needle) return;
           const next = Math.max(0, Math.floor(event.currentTarget.scrollTop / TREE_ROW) - TREE_OVERSCAN);
           setStartIndex((current) => (current === next ? current : next));
         }}
       >
         {connections.length === 0 ? (
-          <div className="tree-muted">No servers connected. Click Connect.</div>
+          <button className="add-server" onClick={onConnect}>Add Connection</button>
         ) : (
           <div className="tree-canvas" style={{ height: rows.length * TREE_ROW }}>
             <div className="tree-window" style={{ top: start * TREE_ROW }}>
@@ -559,6 +630,7 @@ export function ObjectExplorer({
                 <TreeRow
                   key={item.id}
                   item={item}
+                  onInsert={onInsert}
                   selected={selected === item.id}
                   onClick={() => onRowClick(item)}
                   onDoubleClick={
@@ -566,7 +638,7 @@ export function ObjectExplorer({
                     item.kind.type === "database" || item.kind.type === "object" ? ignoreDoubleClick : undefined
                   }
                   onContextMenu={
-                    item.kind.type === "server" ||
+                    item.kind.type === "column" || item.kind.type === "server" ||
                     item.kind.type === "database" ||
                     item.kind.type === "schemas" ||
                     item.kind.type === "schema" ||
@@ -582,7 +654,7 @@ export function ObjectExplorer({
         )}
       </div>
       {menu ? (
-        <div ref={menuRef} className="context-menu" role="menu" aria-label="Object actions" aria-orientation="vertical" style={{ left: menu.x, top: menu.y }} onMouseDown={(event) => event.stopPropagation()}>
+        <div ref={menuRef} className="context-menu" role="menu" aria-label="Object actions" aria-orientation="vertical" style={{ left: menu.x, top: menu.y, maxHeight: "min(420px, 95vh)", overflowY: "auto" }} onMouseDown={(event) => event.stopPropagation()}>
           {menu.items.map((item) => (
             <button
               type="button"
@@ -652,7 +724,7 @@ type NodeKind =
   | { type: "object"; connection: Connection; database: string; object: DbObject; folder: ObjectFolder }
   | { type: "schemas"; connection: Connection; database: string }
   | { type: "schema"; connection: Connection; database: string; schema: SchemaInfo }
-  | { type: "column" }
+  | ({ type: "column" } & Location)
   | { type: "status" };
 
 type ObjectFolder = "table" | "view" | "procedure" | "function";
@@ -670,7 +742,6 @@ type TreeItem = {
 
 function buildTree(input: {
   connections: Connection[];
-  needle: string;
   expanded: Set<string>;
   objects: Record<string, DbObject[]>;
   schemas: Record<string, SchemaInfo[]>;
@@ -681,7 +752,7 @@ function buildTree(input: {
   const rows: TreeItem[] = [];
   for (const connection of input.connections) {
     const serverId = `server:${connection.id}`;
-    const serverOpen = input.expanded.has(serverId) || Boolean(input.needle);
+    const serverOpen = input.expanded.has(serverId);
     rows.push({
       id: serverId,
       depth: 0,
@@ -692,23 +763,12 @@ function buildTree(input: {
       kind: { type: "server", connection },
     });
     if (!serverOpen) continue;
-    let pending = 0;
-    let shown = 0;
     for (const database of connection.databases) {
       const key = `${connection.id}:${database}`;
       const loaded = Object.prototype.hasOwnProperty.call(input.objects, key);
       const items = input.objects[key] ?? [];
-      const labelHit = !input.needle || database.toLowerCase().includes(input.needle);
-      const objectHit =
-        Boolean(input.needle) && items.some((object) => matchesObject(object, input.needle, connection.engine));
-      if (input.needle && !loaded && !input.errors[key]) {
-        pending += 1;
-        continue;
-      }
-      if (input.needle && loaded && !labelHit && !objectHit && !input.errors[key]) continue;
-      shown += 1;
       const dbId = `db:${connection.id}:${database}`;
-      const dbOpen = input.expanded.has(dbId) || objectHit;
+      const dbOpen = input.expanded.has(dbId);
       rows.push({
         id: dbId,
         depth: 1,
@@ -725,11 +785,10 @@ function buildTree(input: {
       if (input.loading.has(key)) {
         rows.push(statusRow(`loading:${key}`, 2, "Loading...", "status"));
       }
-      const objectNeedle = objectHit ? input.needle : "";
-      pushFolder(rows, input, connection, database, key, "Tables", "tables", "table", items, objectNeedle);
-      pushFolder(rows, input, connection, database, key, "Views", "views", "view", items, objectNeedle);
-      pushFolder(rows, input, connection, database, key, "Stored Procedures", "procedures", "procedure", items, objectNeedle);
-      pushFolder(rows, input, connection, database, key, "Functions", "functions", "function", items, objectNeedle);
+      pushFolder(rows, input, connection, database, key, "Tables", "tables", "table", items, loaded);
+      pushFolder(rows, input, connection, database, key, "Views", "views", "view", items, loaded);
+      pushFolder(rows, input, connection, database, key, "Stored Procedures", "procedures", "procedure", items, loaded);
+      pushFolder(rows, input, connection, database, key, "Functions", "functions", "function", items, loaded);
       if (connection.engine !== "mysql") {
         const id = `schemas:${key}`;
         const open = input.expanded.has(id);
@@ -744,22 +803,16 @@ function buildTree(input: {
         }
       }
     }
-    if (input.needle && pending > 0) {
-      rows.push(statusRow(`search:${connection.id}`, 1, pending === 1 ? "Searching 1 database..." : `Searching ${pending} databases...`, "status"));
-    } else if (input.needle && shown === 0) {
-      rows.push(statusRow(`none:${connection.id}`, 1, "No matching tables or procedures.", "status"));
-    }
   }
   return rows;
 }
 
-function matchesObject(object: DbObject, needle: string, engine: EngineKind): boolean {
-  if (object.kind !== "table" && object.kind !== "view" && object.kind !== "procedure" && object.kind !== "function") {
-    return false;
-  }
-  const name = object.name.toLowerCase();
-  const qualified = engine === "mysql" ? name : `${object.schema.toLowerCase()}.${name}`;
-  return name.includes(needle) || qualified.includes(needle);
+function objectId(key: string, object: DbObject) {
+  return "obj:" + JSON.stringify([key, object.kind, object.schema, object.name]);
+}
+
+function folderKey(key: string, kind: string) {
+  return kind + "s:" + key;
 }
 
 function pushFolder(
@@ -777,33 +830,29 @@ function pushFolder(
   folderId: string,
   folder: ObjectFolder,
   items: DbObject[],
-  needle: string,
+  loaded: boolean,
 ) {
-  const listed = items.filter((object) => {
-    if (object.kind !== folder) return false;
-    return !needle || matchesObject(object, needle, connection.engine);
-  });
-  if (needle && listed.length === 0) return;
+  const listed = items.filter(object => object.kind === folder);
   const id = `${folderId}:${key}`;
-  const open = Boolean(needle) || input.expanded.has(id);
+  const open = input.expanded.has(id);
   rows.push({
     id,
     depth: 2,
-    label: needle ? `${title} (${listed.length})` : title,
+    label: title + " (" + (loaded ? listed.length : "?") + ")" + (input.loading.has(id) ? " Loading…" : ""),
     icon: "folder",
     canExpand: true,
     open,
     kind: { type: "folder", connection, database, folder, title },
   });
+  if (input.errors[id]) rows.push(statusRow("error:" + id, 3, input.errors[id], "error"));
   if (!open) return;
   for (const object of listed) {
-    const objectId = `obj:${connection.id}:${database}:${object.schema}.${object.name}`;
-    const columnKey = `${connection.id}:${database}:${object.schema}.${object.name}`;
+    const columnKey = objectId(key, object);
     const routine = folder === "procedure" || folder === "function";
-    const objectOpen = !routine && input.expanded.has(objectId);
+    const objectOpen = !routine && input.expanded.has(columnKey);
     const qualified = connection.engine === "mysql" ? object.name : `${object.schema}.${object.name}`;
     rows.push({
-      id: objectId,
+      id: columnKey,
       depth: 3,
       label: qualified,
       icon: folder,
@@ -816,13 +865,13 @@ function pushFolder(
     if (input.errors[columnKey]) rows.push(statusRow(`error:${columnKey}`, 4, input.errors[columnKey], "error"));
     for (const column of input.columns[columnKey] ?? []) {
       rows.push({
-        id: `${objectId}:${column.name}`,
+        id: `${columnKey}:${column.name}`,
         depth: 4,
         label: `${column.name} (${column.dataType}, ${column.nullable ? "null" : "not null"})`,
         icon: column.primaryKey ? "primaryKey" : "column",
         canExpand: false,
         open: false,
-        kind: { type: "column" },
+        kind: { type: "column", connection, database, object, column: column.name },
       });
     }
   }
@@ -836,6 +885,7 @@ function statusRow(id: string, depth: number, label: string, tone: "status" | "e
 
 function TreeRow(props: {
   item: TreeItem;
+  onInsert: Props["onInsert"];
   selected: boolean;
   onClick: () => void;
   onDoubleClick?: () => void;
@@ -843,12 +893,38 @@ function TreeRow(props: {
 }) {
   const lastClick = useRef(0);
   const item = props.item;
+  const node = item.kind;
+  const tooltip = node.type === "object" && node.folder === "table"
+    ? item.label + "\nRows: " + (node.object.rowCount == null ? "unknown" : "estimated " + node.object.rowCount.toLocaleString()) +
+      "\nFetched: " + (node.object.fetchedAt || "unknown") : item.label;
+  const dragged = useRef(false);
   return (
     <div
       className={`tree-row${item.open ? " open" : ""}${props.selected ? " selected" : ""}${item.tone ? ` ${item.tone}` : ""}`}
       style={{ paddingLeft: 6 + item.depth * 16 }}
-      title={item.label}
+      title={tooltip}
+      onPointerDown={event => {
+        dragged.current = false;
+        if (event.button !== 0 || (node.type !== "object" && node.type !== "column")) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        const startX = event.clientX, startY = event.clientY;
+        event.currentTarget.onpointermove = move => {
+          if (Math.hypot(move.clientX - startX, move.clientY - startY) > 5) {
+            dragged.current = true;
+            (move.currentTarget as HTMLElement).style.cursor = "copy";
+          }
+        };
+      }}
+      onLostPointerCapture={event => {
+        event.currentTarget.onpointermove = null;
+        event.currentTarget.style.cursor = "";
+      }}
+      onPointerUp={event => {
+        if (dragged.current && (node.type === "object" || node.type === "column"))
+          props.onInsert(node, event.clientX, event.clientY);
+      }}
       onClick={() => {
+        if (dragged.current) return;
         const now = performance.now();
         if (props.onDoubleClick && now - lastClick.current < 280) {
           lastClick.current = 0;
@@ -880,7 +956,10 @@ function TreeRow(props: {
         item.kind.connection.engine === "mysql" ? <MySqlLogo /> :
         <ServerIcon />
       ) : ICONS[item.icon]}
-      <span className="tree-label">{item.label}</span>
+      {item.kind.type === "server" && <small className="environment-tag" data-environment={item.kind.connection.environment}>
+        {item.kind.connection.environment || "Unspecified"}{item.kind.connection.readOnly && " / RO"}{item.kind.connection.offline ? " / Offline" : " / Online"}
+      </small>}
+      <span className="tree-label" title={tooltip}>{item.tone === "error" ? "Retry · " : ""}{item.label}</span>
     </div>
   );
 }

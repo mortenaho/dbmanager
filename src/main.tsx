@@ -5,6 +5,7 @@ import App from "./App";
 import "./ssms.css";
 import "./styles/ssms-polish.css";
 import "./styles/ssms-components.css";
+import "./styles/studio.css";
 import { applyTheme, storedTheme } from "./theme";
 
 applyTheme(storedTheme());

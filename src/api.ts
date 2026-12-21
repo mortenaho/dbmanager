@@ -15,6 +15,10 @@ import type {
   AskReply,
 } from "./types";
 
+export function testConnection(payload: ConnectPayload): Promise<void> {
+  return invoke("test_connection", { payload });
+}
+
 export function connectServer(payload: ConnectPayload): Promise<Connection> {
   return invoke<Connection>("connect", { payload });
 }
@@ -50,7 +54,7 @@ export function createDatabase(connectionId: string, name: string, collation?: s
 
 export function renameObject(
   connectionId: string,
-  kind: "database" | "table",
+  kind: "database" | "table" | "procedure",
   database: string,
   schema: string,
   name: string,
@@ -138,8 +142,14 @@ export function loadProfiles(): Promise<Profile[]> {
   return invoke<Profile[]>("load_profiles");
 }
 
-export function saveProfile(profile: Profile): Promise<Profile> {
-  return invoke<Profile>("save_profile", { profile });
+export function saveProfile(connectionId: string, profile: Profile): Promise<Profile> {
+  return invoke<Profile>("save_profile", { connectionId, profile });
+}
+
+export function organizeProfiles(profiles: Profile[]): Promise<Profile[]> {
+  const changes = profiles.map(({ id, folder = "", favorite = false, pinnedAt = null }) =>
+    ({ id, folder, favorite, pinnedAt }));
+  return invoke("organize_profiles", { changes });
 }
 
 export function deleteProfile(id: string): Promise<void> {
