@@ -75,6 +75,7 @@
 .ssms .explorer-filter { margin: 5px 12px; width: auto; height: 25px; padding: 3px 6px; border-radius: 0; }
 .explorer .add-server { display: block; width: calc(100% - 40px); margin: 12px auto; background: #007acc; color: white; border: 0; padding: 5px; cursor: pointer; }
 .explorer .add-server:hover { background: #0062a3; }
+<<<<<<< HEAD
 .explorer-results, .explorer-pins { overflow: auto; padding: 4px 10px; overflow-wrap: anywhere; }
 .explorer-results { flex: 1; }
 .explorer-pins { max-height: 28%; }
@@ -88,6 +89,8 @@
 .explorer-results small { display: block; opacity: .8; }
 .explorer-results p { margin: 5px 0; }
 .explorer .tree-row { user-select: none; }
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
 .tree-row .twist i { width: 7px; height: 7px; background: transparent; border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg); }
 .tree-row.open .twist i { transform: rotate(135deg); }
 .tree-row .twist i::before, .tree-row .twist i::after { display: none; }

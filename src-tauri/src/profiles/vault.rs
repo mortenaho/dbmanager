@@ -86,10 +86,14 @@ mod platform {
     pub fn put(id: &str, password: &str) -> Result<(), String> {
         run("store", id, Some(password)).map(|_| ())
     }
+<<<<<<< HEAD
     pub fn get(id: &str) -> Result<String, String> {
         // secret-tool may append a newline outside the serialized JSON entry.
         run("lookup", id, None).map(|value| value.trim_end_matches(['\r', '\n']).to_owned())
     }
+=======
+    pub fn get(id: &str) -> Result<String, String> { run("lookup", id, None) }
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     pub fn remove(id: &str) -> Result<(), String> { run("clear", id, None).map(|_| ()) }
 }
 

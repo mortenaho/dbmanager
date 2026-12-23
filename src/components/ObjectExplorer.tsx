@@ -525,6 +525,7 @@ export function ObjectExplorer({
         },
         { label: "Refresh", icon: <RefreshIcon />, action: () => refresh(item) },
       ]);
+<<<<<<< HEAD
     } else if (item.kind.type === "object" || item.kind.type === "column") {
       const node = item.kind;
       const { connection, database, object } = node;
@@ -546,6 +547,13 @@ export function ObjectExplorer({
         }));
       }
       openMenu(event, items);
+=======
+    } else if (item.kind.type === "object") {
+      const { connection, database, object, folder } = item.kind;
+      openMenu(event, objectMenu(connection, database, folder, object, {
+        onNewQuery, onSelectTop, onDesignTable, onRenameObject, onDropObject, onScriptRoutine, onGenerateScript,
+      }));
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     }
   }
 
@@ -957,9 +965,15 @@ function TreeRow(props: {
         <ServerIcon />
       ) : ICONS[item.icon]}
       {item.kind.type === "server" && <small className="environment-tag" data-environment={item.kind.connection.environment}>
+<<<<<<< HEAD
         {item.kind.connection.environment || "Unspecified"}{item.kind.connection.readOnly && " / RO"}{item.kind.connection.offline ? " / Offline" : " / Online"}
       </small>}
       <span className="tree-label" title={tooltip}>{item.tone === "error" ? "Retry · " : ""}{item.label}</span>
+=======
+        {item.kind.connection.environment || "Unspecified"}{item.kind.connection.readOnly && " / RO"}{item.kind.connection.offline && " / Offline"}
+      </small>}
+      <span className="tree-label" title={item.label}>{item.label}</span>
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     </div>
   );
 }

@@ -40,7 +40,10 @@ export type ConnectPayload = {
 };
 
 export type Connection = {
+<<<<<<< HEAD
   profileId?: string;
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
   environment?: Environment;
   readOnly?: boolean;
   offline?: boolean;

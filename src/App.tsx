@@ -62,7 +62,10 @@ import {
   SunIcon,
 } from "./components/Icons";
 import { CreateDatabaseDialog } from "./components/CreateDatabaseDialog";
+<<<<<<< HEAD
 import { pinKey, profileKey, qualified, readPins, type Location as ExplorerLocation } from "./sql/explorer";
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
 import { ObjectExplorer, type ObjectActions } from "./components/ObjectExplorer";
 import { FullBackupDialog } from "./components/FullBackupDialog";
 import { DropObjectDialog, type DropTarget } from "./components/DropObjectDialog";
@@ -682,7 +685,11 @@ export default function App() {
       return;
     }
     const connection = connectionsRef.current.find(c => c.id === tab.connectionId);
+<<<<<<< HEAD
     if (!targetAvailable(tab, connection)) {
+=======
+    if (!connection || connection.offline || (tab.database && !connection.databases.includes(tab.database))) {
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
       showNotice("Reconnect or select an available database before running.");
       return;
     }
@@ -1269,8 +1276,12 @@ export default function App() {
       setConnectError("");
       openTab(connection.id, connection.database);
       try {
+<<<<<<< HEAD
         const saved = await saveProfile(connection.id, { ...profile, lastConnectedAt: new Date().toISOString() });
         setConnections(items => items.map(c => c.id === connection.id ? { ...c, profileId: saved.id } : c));
+=======
+        await saveProfile(connection.id, { ...profile, lastConnectedAt: new Date().toISOString() });
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
       } catch (reason) {
         showNotice("Connected for this session. Profile not saved: " + errorText(reason));
         return;
@@ -1291,10 +1302,14 @@ export default function App() {
       setConnections((current) =>
         current.map((connection) => (connection.id === id ? { ...connection, databases, offline: false, connectionError: undefined } : connection)),
       );
+<<<<<<< HEAD
       const missing = new Set(tabsRef.current.filter(tab => tab.connectionId === id && tab.database && !databases.includes(tab.database))
         .map(tab => tab.database));
       showNotice(missing.size ? "Connected. Unavailable: " + [...missing].join(", ") + ". Select another database before running."
         : "Connected. Review the selected database before running.");
+=======
+      showNotice("Connected. Review the selected database before running.");
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     } catch (reason) {
       setConnections(items => items.map(c => c.id === id ? { ...c, offline: true, connectionError: errorText(reason) } : c));
       showNotice(errorText(reason));
@@ -1418,6 +1433,7 @@ export default function App() {
     });
     return () => cancelAnimationFrame(frame);
   }, [activeTabId, editorLocked]);
+<<<<<<< HEAD
   function insertExplorerName(source: ExplorerLocation, x: number, y: number) {
     for (const [id, editor] of editors.current) {
       const node = editor.getDomNode();
@@ -1440,6 +1456,8 @@ export default function App() {
     }
   }
 
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
   const objectActions: ObjectActions = {
     onNewQuery: newQuery,
     onSelectTop: openTab,
@@ -1970,12 +1988,20 @@ export default function App() {
                       <span>Cancel</span>
                     </button>
                   ) : (
+<<<<<<< HEAD
                     <button className="tool primary" title="Execute (F5). Runs the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || unavailable} onMouseDown={(event) => event.preventDefault()} onClick={() => void runQuery()}>
+=======
+                    <button className="tool primary" title="Execute (F5). Runs the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || activeConnection?.offline} onMouseDown={(event) => event.preventDefault()} onClick={() => void runQuery()}>
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
                       <PlayIcon />
                       <span>Run</span>
                     </button>
                   )}
+<<<<<<< HEAD
                   <button className="tool" title="Parse (Ctrl+F5). Checks the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || activeTab.running || unavailable} onMouseDown={(event) => event.preventDefault()} onClick={() => void parseQuery()}>
+=======
+                  <button className="tool" title="Parse (Ctrl+F5). Checks the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || activeTab.running} onMouseDown={(event) => event.preventDefault()} onClick={() => void parseQuery()}>
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
                     <CheckIcon />
                   </button>
                   <button className="tool" title="Format SQL (Shift+Alt+F)" disabled={editorLocked || !activeTab} onClick={() => formatQuery()}>
@@ -2460,8 +2486,12 @@ function EnvironmentTag({ connection }: { connection?: Connection }) {
   </small>;
 }
 
+<<<<<<< HEAD
 function targetAvailable(tab: QueryTab, connection?: Connection | null) {
   return !!connection && !connection.offline && (!tab.database || connection.databases.includes(tab.database));
 }
 
 const connectionFailure = /connection (?:lost|(?:is )?closed|reset|refused|aborted|timed out)|broken (?:pipe|connection)|server (?:closed the connection|has gone away)|network is unreachable|not connected|communication link failure|unexpected eof|10051|10053|10054|10060|10061|10065/i;
+=======
+const connectionFailure = /connection (?:lost|(?:is )?closed|reset|refused)|broken pipe|server closed the connection|network is unreachable|10054|10061/i;
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0

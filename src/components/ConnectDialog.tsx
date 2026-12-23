@@ -114,15 +114,22 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
   }
 
   async function removeProfile() {
+<<<<<<< HEAD
     if (!profileId || busy) return;
     setBusy(true);
+=======
+    if (!profileId) return;
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     try {
       await deleteProfile(profileId);
     } catch (reason) {
       setError(errorText(reason));
       return;
+<<<<<<< HEAD
     } finally {
       setBusy(false);
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     }
     const next = profiles.filter(item => item.id !== profileId);
     setProfiles(next);
@@ -143,8 +150,12 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
       setProfiles(next);
       onProfilesChanged(next);
       const updated = next.find(p => p.id === profileId);
+<<<<<<< HEAD
       if (updated && favoritesOnly && !updated.favorite) applyProfile("");
       else if (updated && updated.folder !== chosen?.folder) update("folder", updated.folder || "");
+=======
+      if (updated && updated.folder !== chosen?.folder) update("folder", updated.folder || "");
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -156,8 +167,12 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
     if (!chosen) return;
     let suffix = 1;
     let name = chosen.name + " (copy)";
+<<<<<<< HEAD
     while (profiles.some(p => (p.folder || "").toLowerCase() === (chosen.folder || "").toLowerCase()
       && p.name.trim().toLowerCase() === name.toLowerCase())) {
+=======
+    while (profiles.some(p => p.folder === chosen.folder && p.name === name)) {
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
       name = chosen.name + " (copy " + (++suffix) + ")";
     }
     setProfileId("");
@@ -188,8 +203,12 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
   async function runTest() {
     if (busy || testing) return;
     const payload = connectionPayload();
+<<<<<<< HEAD
     const database = payload.database || ({ mssql: "master", postgres: "postgres", mysql: "(no database)" })[payload.engine];
     const target = `${engineLabel(payload.engine)} · ${payload.host}:${payload.port}/${database}`;
+=======
+    const target = `${engineLabel(payload.engine)} · ${payload.host}:${payload.port}${payload.database ? "/" + payload.database : ""}`;
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     setError("");
     setResult(null);
     setTesting(true);
@@ -255,7 +274,10 @@ export function ConnectDialog({ selectedId, initialError = "", onCancel, onConne
                 {ordered.map((profile) => (
                   <option key={profile.id} value={profile.id}>
                     {profile.pinnedAt ? "Pinned / " : ""}{profile.folder ? profile.folder + " / " : ""}{profile.name} ({engineLabel(profile.engine)})
+<<<<<<< HEAD
                     {profile.lastConnectedAt ? " · " + new Date(profile.lastConnectedAt).toLocaleString() : ""}
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
                   </option>
                 ))}
               </select>

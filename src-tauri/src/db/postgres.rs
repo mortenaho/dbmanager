@@ -12,6 +12,7 @@ use crate::model::{
 use super::Outcome;
 
 fn connection_error(error: tokio_postgres::Error) -> String {
+<<<<<<< HEAD
     use std::error::Error;
     let mut cause = error.source();
     while let Some(source) = cause {
@@ -24,6 +25,8 @@ fn connection_error(error: tokio_postgres::Error) -> String {
         }
         cause = source.source();
     }
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     match error.code().map(|code| code.code()) {
         Some("28P01" | "28000") => "PostgreSQL authentication failed.".into(),
         Some("3D000") => "Unknown database.".into(),

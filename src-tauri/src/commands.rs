@@ -81,28 +81,40 @@ async fn connection_credentials(app: AppHandle, mut payload: ConnectPayload) -> 
 }
 
 // Return only diagnostic categories, never driver text containing user input.
+<<<<<<< HEAD
 const DATABASE_UNAVAILABLE: &str = "Database unavailable. Check its name and access permissions.";
 
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
 fn test_connection_error(reason: &str) -> &'static str {
     let message = reason.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| message.contains(word));
     if has(&["timeout", "timed out", "10060"]) {
         "Connection timed out. Check the network and firewall."
     } else if has(&["unknown database", "cannot open database", "3d000", "1049"]) {
+<<<<<<< HEAD
         DATABASE_UNAVAILABLE
     } else if has(&["login failed", "authentication failed", "access denied", "18456", "1045", "28p01", "28000"]) {
+=======
+        "Database unavailable. Check its name and access permissions."
+    } else if has(&["login failed", "authentication failed", "access denied", "18456", "1045"]) {
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
         "Authentication failed. Check the login and authentication method."
     } else if has(&["certificate", "tls", "ssl"]) {
         "Secure connection failed. Check the certificate and encryption settings."
     } else if has(&["refused", "10061", "111)"]) {
         "Connection refused. Check the port and database service."
+<<<<<<< HEAD
     } else if has(&["network is unreachable", "network unreachable", "10051", "10065", "no route to host", "failed to lookup", "11001"]) {
         "Network unavailable. Check the hostname, DNS and network connection."
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     } else {
         "Cannot reach or connect to the server. Check the host, network and connection settings."
     }
 }
 
+<<<<<<< HEAD
 async fn open_connection(creds: &Credentials) -> Result<crate::db::EngineConn, String> {
     tokio::time::timeout(std::time::Duration::from_secs(25), crate::db::open(creds))
         .await
@@ -114,6 +126,18 @@ async fn open_connection(creds: &Credentials) -> Result<crate::db::EngineConn, S
 pub async fn test_connection(app: AppHandle, payload: ConnectPayload) -> Result<(), String> {
     let creds = connection_credentials(app, payload).await?;
     open_connection(&creds).await.map(drop)
+=======
+#[tauri::command]
+pub async fn test_connection(app: AppHandle, payload: ConnectPayload) -> Result<(), String> {
+    let creds = connection_credentials(app, payload).await?;
+    // No registration in DbState, profile writes or history entries.
+    let conn = tokio::time::timeout(std::time::Duration::from_secs(25), crate::db::open(&creds))
+        .await
+        .map_err(|_| "Connection timed out. Check the network and firewall.")?
+        .map_err(|error| test_connection_error(&error))?;
+    drop(conn);
+    Ok(())
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
 }
 
 #[cfg(test)]
@@ -123,8 +147,11 @@ fn test_connection_diagnostics() {
         ("Login failed for user secret", "Authentication"),
         ("Access denied for user secret", "Authentication"),
         ("Connection refused secret", "Connection refused"),
+<<<<<<< HEAD
         ("os error 10051 secret", "Network unavailable"),
         ("28P01 secret", "Authentication"),
+=======
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
         ("Connection timed out secret", "Connection timed out"),
         ("TLS certificate secret", "Secure connection"),
         ("unknown database secret", "Database unavailable"),
@@ -151,9 +178,14 @@ pub async fn connect(
     let port = creds.port;
     let database = creds.database.clone();
     let username = creds.username.clone();
+<<<<<<< HEAD
     let mut conn = match open_connection(&creds).await {
+=======
+    let mut conn = match crate::db::open(&creds).await {
+>>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
         Ok(conn) => conn,
         Err(error) => {
+            let error = test_connection_error(&error).to_string();
             history.note(
                 "error",
                 "connect",
