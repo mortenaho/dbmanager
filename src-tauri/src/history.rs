@@ -28,6 +28,10 @@ pub struct HistoryQuery {
     pub created_at: String,
     pub engine: String,
     pub server: String,
+    pub account: Option<String>,
+    pub favorite: bool,
+    pub affected: Option<i64>,
+    pub fetched: Option<i64>,
     pub database_name: String,
     pub sql: String,
     pub status: String,
@@ -98,6 +102,7 @@ pub struct AppEvent {
 pub struct QueryRecord<'a> {
     pub engine: EngineKind,
     pub server: &'a str,
+    pub account: &'a str,
     pub database: &'a str,
     pub sql: &'a str,
     pub elapsed_ms: u128,
@@ -122,14 +127,9 @@ impl HistoryDb {
         }
     }
 
-    pub fn remember(&self, record: QueryRecord<'_>) {
-        self.remember_with(record, &[]);
-    }
-
-    pub fn remember_with(&self, record: QueryRecord<'_>, backups: &[NewBackup]) {
-        if let Err(error) = self.with_conn(|conn| record_query(conn, record, backups)) {
-            eprintln!("history: {error}");
-        }
+    pub fn remember_with(&self, record: QueryRecord<'_>, backups: &[NewBackup]) -> Option<i64> {
+        self.with_conn(|conn| record_query(conn, record, backups))
+            .map_err(|error| eprintln!("history: {error}")).ok()
     }
 }
 
@@ -217,7 +217,27 @@ fn migrate(conn: &Connection) -> Result<(), String> {
          );
          CREATE INDEX IF NOT EXISTS snapshots_query ON snapshots(query_id);",
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    for (name, ty) in [
+        ("account", "TEXT"),
+        ("favorite", "INTEGER NOT NULL DEFAULT 0"),
+        ("affected", "INTEGER"),
+        ("fetched", "INTEGER"),
+    ] {
+        if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('queries') WHERE name=?1)", [name], |r| r.get::<_, bool>(0)).map_err(|e| e.to_string())? {
+            conn.execute_batch(&format!("ALTER TABLE queries ADD COLUMN {name} {ty}"))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn result_policy(conn: &Connection, engine: &str, server: &str, account: &str, enabled: Option<bool>) -> Result<bool, String> {
+    let key = format!("results:{engine}:{}:{server}:{account}", server.len());
+    if let Some(value) = enabled {
+        put_setting(conn, &key, if value { "on" } else { "off" })?;
+    }
+    Ok(setting_text(conn, &key)? != "off")
 }
 
 fn setting_text(conn: &Connection, key: &str) -> Result<String, String> {
@@ -261,8 +281,10 @@ pub fn load_settings(conn: &Connection) -> Result<AppSettings, String> {
 
 pub fn save_settings(conn: &Connection, days: u32) -> Result<AppSettings, String> {
     let days = normalize_days(days);
-    put_setting(conn, "history_days", &days.to_string())?;
-    purge(conn, days)?;
+    if load_settings(conn)?.history_days != days {
+        put_setting(conn, "history_days", &days.to_string())?;
+        purge(conn, days)?;
+    }
     load_settings(conn)
 }
 
@@ -356,54 +378,7 @@ pub fn list_events(conn: &Connection, needle: &str, limit: i64) -> Result<Vec<Ap
     Ok(items)
 }
 
-pub fn record_query(
-    conn: &Connection,
-    record: QueryRecord<'_>,
-    backups: &[NewBackup],
-) -> Result<i64, String> {
-    let (sets, notes) = cache_sets(record.sets);
-    let mut messages = record.messages.to_vec();
-    for note in notes {
-        messages.push(QueryMessage::info(note));
-    }
-    let messages_json = serde_json::to_string(&messages).map_err(|e| e.to_string())?;
-    let row_count: i64 = record.sets.iter().map(|set| set.rows.len() as i64).sum();
-    let elapsed = i64::try_from(record.elapsed_ms).unwrap_or(i64::MAX);
-    let preview = sql_preview(record.sql);
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    tx.execute(
-        "INSERT INTO queries(created_at, engine, server, database_name, sql, status, error, elapsed_ms, row_count, messages_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            now(),
-            engine_label(record.engine),
-            record.server,
-            record.database,
-            record.sql,
-            record.status,
-            record.error,
-            elapsed,
-            row_count,
-            messages_json
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-    let id = tx.last_insert_rowid();
-    for (index, set) in sets.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO query_sets(query_id, set_index, columns_json, rows_json, rows_affected, truncated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                id,
-                index as i64,
-                set.columns_json,
-                set.rows_json,
-                set.rows_affected as i64,
-                if set.truncated { 1 } else { 0 }
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    }
+pub fn insert_backups(tx: &Connection, id: i64, backups: &[NewBackup]) -> Result<(), String> {
     for backup in backups {
         let columns_json = serde_json::to_string(&backup.columns).map_err(|e| e.to_string())?;
         let rows_json = serde_json::to_string(&backup.rows).map_err(|e| e.to_string())?;
@@ -432,6 +407,63 @@ pub fn record_query(
         )
         .map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+pub fn record_query(
+    conn: &Connection,
+    record: QueryRecord<'_>,
+    backups: &[NewBackup],
+) -> Result<i64, String> {
+    let cache = result_policy(conn, engine_label(record.engine), record.server, record.account, None)?;
+    let (sets, notes) = cache_sets(if cache { record.sets } else { &[] });
+    let affected = record.sets.iter().filter(|s| s.columns.is_empty())
+        .map(|s| s.rows_affected as i64).reduce(|a, b| a.saturating_add(b));
+    let fetched = record.sets.iter().filter(|s| !s.columns.is_empty())
+        .map(|s| s.rows_affected.max(s.rows.len() as u64) as i64).reduce(|a, b| a.saturating_add(b));
+    let mut messages = record.messages.to_vec();
+    for note in notes {
+        messages.push(QueryMessage::info(note));
+    }
+    let messages_json = serde_json::to_string(&messages).map_err(|e| e.to_string())?;
+    let row_count: i64 = record.sets.iter().map(|set| set.rows.len() as i64).sum();
+    let elapsed = i64::try_from(record.elapsed_ms).unwrap_or(i64::MAX);
+    let preview = sql_preview(record.sql);
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO queries(created_at, engine, server, database_name, sql, status, error, elapsed_ms, row_count, messages_json, account, affected, fetched)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            now(),
+            engine_label(record.engine),
+            record.server,
+            record.database,
+            record.sql,
+            record.status,
+            record.error,
+            elapsed,
+            row_count,
+            messages_json, record.account, affected, fetched
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = tx.last_insert_rowid();
+    for (index, set) in sets.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO query_sets(query_id, set_index, columns_json, rows_json, rows_affected, truncated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id,
+                index as i64,
+                set.columns_json,
+                set.rows_json,
+                set.rows_affected as i64,
+                if set.truncated { 1 } else { 0 }
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    insert_backups(&tx, id, backups)?;
     let level = if record.status == "error" {
         "error"
     } else {
@@ -461,34 +493,43 @@ pub fn record_query(
     Ok(id)
 }
 
-pub fn list_queries(
-    conn: &Connection,
-    needle: &str,
-    limit: i64,
-) -> Result<Vec<HistoryQuery>, String> {
-    let limit = limit.clamp(1, 500);
-    let needle = needle.trim();
-    let sql = if needle.is_empty() {
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HistoryFilter {
+    pub connection: String,
+    pub database: String,
+    pub status: String,
+    pub from: String,
+    pub until: String,
+    pub sort: String,
+    pub favorites: bool,
+    pub offset: u32,
+}
+
+#[cfg(test)]
+fn list_queries(conn: &Connection, needle: &str, limit: i64) -> Result<Vec<HistoryQuery>, String> {
+    search_queries(conn, needle, limit, HistoryFilter::default())
+}
+
+pub fn search_queries(conn: &Connection, needle: &str, limit: i64, f: HistoryFilter) -> Result<Vec<HistoryQuery>, String> {
+    let mut stmt = conn.prepare(
         "SELECT id, created_at, engine, server, database_name, sql, status, error, elapsed_ms, row_count,
                 COALESCE((SELECT SUM(row_count) FROM snapshots s WHERE s.query_id = queries.id), 0),
-                COALESCE((SELECT COUNT(*) FROM snapshots s WHERE s.query_id = queries.id AND s.rolled_back = 0), 0)
-         FROM queries ORDER BY id DESC LIMIT ?1"
-    } else {
-        "SELECT id, created_at, engine, server, database_name, sql, status, error, elapsed_ms, row_count,
-                COALESCE((SELECT SUM(row_count) FROM snapshots s WHERE s.query_id = queries.id), 0),
-                COALESCE((SELECT COUNT(*) FROM snapshots s WHERE s.query_id = queries.id AND s.rolled_back = 0), 0)
+                (SELECT COUNT(*) FROM snapshots s WHERE s.query_id = queries.id AND s.rolled_back = 0),
+                account, favorite, affected, fetched
          FROM queries
-         WHERE sql LIKE ?1 ESCAPE '\\' OR database_name LIKE ?1 ESCAPE '\\'
-            OR server LIKE ?1 ESCAPE '\\' OR error LIKE ?1 ESCAPE '\\'
-         ORDER BY id DESC LIMIT ?2"
-    };
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let mut rows = if needle.is_empty() {
-        stmt.query(params![limit]).map_err(|e| e.to_string())?
-    } else {
-        stmt.query(params![like(needle), limit])
-            .map_err(|e| e.to_string())?
-    };
+         WHERE (sql LIKE ?1 ESCAPE '\\' OR database_name LIKE ?1 ESCAPE '\\'
+            OR server LIKE ?1 ESCAPE '\\' OR error LIKE ?1 ESCAPE '\\')
+           AND instr(lower(engine || ' ' || coalesce(account,'') || '@' || server), lower(?2)) > 0
+           AND (?3='' OR database_name=?3)
+           AND (?4='' OR status=?4 OR (?4='failed' AND status!='ok'))
+           AND created_at>=?5 AND (?6='' OR created_at<?6)
+           AND (?7=0 OR favorite=1)
+         ORDER BY CASE WHEN ?8='slow' THEN elapsed_ms END DESC,
+                  CASE WHEN ?8='fast' THEN elapsed_ms END ASC, id DESC LIMIT ?9 OFFSET ?10"
+    ).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query(params![like(needle.trim()), f.connection.trim(), f.database.trim(),
+        f.status, f.from, f.until, f.favorites, f.sort, limit.clamp(1, 500), f.offset]).map_err(|e| e.to_string())?;
     let mut items = Vec::new();
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         items.push(map_query(row).map_err(|e| e.to_string())?);
@@ -502,11 +543,11 @@ pub fn get_query(conn: &Connection, id: i64) -> Result<HistoryDetail, String> {
             "SELECT id, created_at, engine, server, database_name, sql, status, error, elapsed_ms, row_count,
                     COALESCE((SELECT SUM(row_count) FROM snapshots s WHERE s.query_id = queries.id), 0),
                     COALESCE((SELECT COUNT(*) FROM snapshots s WHERE s.query_id = queries.id AND s.rolled_back = 0), 0),
-                    messages_json
+                    account, favorite, affected, fetched, messages_json
              FROM queries WHERE id = ?1",
             params![id],
             |row| {
-                let messages_json: String = row.get(12)?;
+                let messages_json: String = row.get(16)?;
                 Ok((map_query(row)?, messages_json))
             },
         )
@@ -621,6 +662,34 @@ pub fn mark_rolled_back(conn: &Connection, id: i64) -> Result<(), String> {
     Ok(())
 }
 
+pub fn deletion_counts(conn: &Connection, id: Option<i64>) -> Result<[i64; 4], String> {
+    conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM queries WHERE ?1 IS NULL OR id = ?1),
+                (SELECT COUNT(*) FROM query_sets WHERE ?1 IS NULL OR query_id = ?1),
+                (SELECT COUNT(*) FROM snapshots WHERE ?1 IS NULL OR query_id = ?1),
+                CASE WHEN ?1 IS NULL THEN (SELECT COUNT(*) FROM events) ELSE 0 END",
+        params![id],
+        |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+    )
+    .map_err(|error| error.to_string())
+}
+
+pub fn delete_confirmed(
+    conn: &Connection,
+    id: Option<i64>,
+    expected: Option<[i64; 4]>,
+) -> Result<(), String> {
+    if let Some(counts) = expected {
+        if deletion_counts(conn, id)? != counts {
+            return Err("History changed. Review the counts and try again.".into());
+        }
+    }
+    match id {
+        Some(id) => delete_query(conn, id),
+        None => clear_all(conn),
+    }
+}
+
 pub fn delete_query(conn: &Connection, id: i64) -> Result<(), String> {
     conn.execute("DELETE FROM queries WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
@@ -695,6 +764,10 @@ fn map_query(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryQuery> {
         row_count: row.get(9)?,
         backup_rows: row.get(10)?,
         rollback_count: row.get(11)?,
+        account: row.get(12)?,
+        favorite: row.get(13)?,
+        affected: row.get(14)?,
+        fetched: row.get(15)?,
     })
 }
 
@@ -732,6 +805,7 @@ mod tests {
         QueryRecord {
             engine: EngineKind::Postgres,
             server: "localhost:5432",
+            account: "alice",
             database: "appdb",
             sql: creds_sql(),
             elapsed_ms: 12,
@@ -740,6 +814,42 @@ mod tests {
             messages,
             sets,
         }
+    }
+
+    #[test]
+    fn account_privacy_favorites_and_filters() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let sets = [ResultSet {
+            columns: vec!["v".into()], rows: vec![vec![Some("private".into())]],
+            rows_affected: 3, truncated: true,
+        }, ResultSet { columns: vec![], rows: vec![], rows_affected: 7, truncated: false }];
+        let old = record_query(&conn, sample(&sets, &[]), &[]).unwrap();
+        result_policy(&conn, "postgres", "localhost:5432", "alice", Some(false)).unwrap();
+        let id = record_query(&conn, sample(&sets, &[]), &[]).unwrap();
+        let mut other = sample(&sets, &[]);
+        other.account = "bob";
+        other.elapsed_ms = 80;
+        let bob = record_query(&conn, other, &[]).unwrap();
+        assert_eq!(get_query(&conn, old).unwrap().result_sets.len(), 2);
+        assert_eq!(get_query(&conn, bob).unwrap().result_sets.len(), 2);
+        assert!(get_query(&conn, id).unwrap().result_sets.is_empty());
+        conn.execute("UPDATE queries SET favorite=1, created_at='2026-01-01T20:30:00.000Z' WHERE id=?1", [id]).unwrap();
+        let mut f = HistoryFilter { connection: "alice@localhost".into(), database: "appdb".into(),
+            status: "ok".into(), favorites: true, from: "2026-01-01T20:30:00.000Z".into(),
+            until: "2026-01-02T20:30:00.000Z".into(), ..Default::default() };
+        let rows = search_queries(&conn, "orders", 1, f).unwrap();
+        assert_eq!((rows[0].id, rows[0].fetched, rows[0].affected), (id, Some(3), Some(7)));
+        f = HistoryFilter { until: "2026-01-01T20:30:00.000Z".into(), favorites: true, ..Default::default() };
+        assert!(search_queries(&conn, "", 10, f).unwrap().is_empty());
+        let slow = HistoryFilter { sort: "slow".into(), ..Default::default() };
+        assert_eq!(search_queries(&conn, "", 1, slow).unwrap()[0].id, bob);
+        let next = HistoryFilter { offset: 1, ..Default::default() };
+        assert_eq!(search_queries(&conn, "", 1, next).unwrap()[0].id, id);
+        conn.execute("UPDATE queries SET created_at='2000-01-01T00:00:00.000Z' WHERE id=?1", [id]).unwrap();
+        purge(&conn, 7).unwrap();
+        assert!(get_query(&conn, id).is_err());
     }
 
     #[test]
@@ -774,8 +884,15 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert!(columns.iter().all(|name| !name.contains("password")));
-        delete_query(&conn, id).unwrap();
+        record_query(&conn, sample(&sets, &messages), &[]).unwrap();
+        assert_eq!(deletion_counts(&conn, Some(id)).unwrap(), [1, 1, 0, 0]);
+        assert_eq!(deletion_counts(&conn, None).unwrap(), [2, 2, 0, 2]);
+        assert!(delete_confirmed(&conn, None, Some([1, 1, 0, 1])).is_err());
+        delete_confirmed(&conn, Some(id), Some([1, 1, 0, 0])).unwrap();
         assert!(get_query(&conn, id).is_err());
+        assert_eq!(deletion_counts(&conn, None).unwrap(), [1, 1, 0, 2]);
+        delete_confirmed(&conn, None, Some([1, 1, 0, 2])).unwrap();
+        assert_eq!(deletion_counts(&conn, None).unwrap(), [0; 4]);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -882,6 +999,7 @@ mod tests {
         assert!(detail.backups[0].rolled_back);
         assert_eq!(detail.query.rollback_count, 0);
         assert_eq!(detail.query.backup_rows, 1);
+        assert_eq!(deletion_counts(&conn, Some(id)).unwrap(), [1, 0, 1, 0]);
         delete_query(&conn, id).unwrap();
         let left: i64 = conn
             .query_row("SELECT COUNT(*) FROM snapshots", [], |row| row.get(0))

@@ -30,6 +30,7 @@ pub enum Outcome {
     },
 }
 
+#[derive(Clone)]
 pub enum QueryCancel {
     Postgres {
         token: tokio_postgres::CancelToken,
@@ -50,10 +51,21 @@ pub async fn capture_cancel(
     database: &str,
 ) -> Result<QueryCancel, String> {
     ensure_open(conn, creds).await?;
+    if let EngineConn::Postgres(clients) = conn {
+        postgres::ensure(clients, creds, postgres_db(creds, database)).await?;
+    }
+    capture_pinned_cancel(conn, creds, database).await
+}
+
+pub async fn capture_pinned_cancel(
+    conn: &mut EngineConn,
+    creds: &Credentials,
+    database: &str,
+) -> Result<QueryCancel, String> {
     match conn {
         EngineConn::Postgres(clients) => {
-            let database = postgres_db(creds, database);
-            let client = postgres::ensure(clients, creds, database).await?;
+            let client = clients.get(postgres_db(creds, database)).filter(|c| !c.is_closed())
+                .ok_or("Transaction connection lost.")?;
             Ok(QueryCancel::Postgres {
                 token: client.cancel_token(),
                 ssl: creds.ssl,
@@ -982,7 +994,11 @@ pub async fn execute_on(
     switch_database: bool,
 ) -> Result<QueryResponse, String> {
     for attempt in 0..2 {
-        ensure_open(conn, creds).await?;
+        if switch_database {
+            ensure_open(conn, creds).await?;
+        } else if matches!(conn, EngineConn::Closed) {
+            return Err("Transaction connection lost. Verify the outcome before retrying.".into());
+        }
         let prepare = match conn {
             EngineConn::Mysql(inner) if switch_database => mysql::use_database(inner, database).await,
             EngineConn::Mssql(client) if switch_database && !mssql::starts_with_use(sql) => {
@@ -999,7 +1015,13 @@ pub async fn execute_on(
         let outcome = match conn {
             EngineConn::Postgres(clients) => {
                 let database = postgres_db(creds, database);
-                match postgres::ensure(clients, creds, database).await {
+                let client = if switch_database {
+                    postgres::ensure(clients, creds, database).await
+                } else {
+                    clients.get(database).filter(|c| !c.is_closed())
+                        .ok_or_else(|| "Transaction connection lost.".to_string())
+                };
+                match client {
                     Ok(client) => postgres::execute(client, sql, max_rows).await,
                     Err(message) => Outcome::Failed {
                         drop_connection: is_connection_error(&message),
@@ -1133,7 +1155,8 @@ async fn backup_target(
     match conn {
         EngineConn::Postgres(clients) => {
             let database = postgres_db(creds, database);
-            let client = postgres::ensure(clients, creds, database).await?;
+            let client = clients.get(database).filter(|c| !c.is_closed())
+                .ok_or_else(|| "Backup connection lost.".to_string())?;
             let (schema, table) = postgres::resolve_backup_table(client, parts).await?;
             let columns = postgres::backup_columns(client, &schema, &table).await?;
             Ok((

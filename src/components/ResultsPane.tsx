@@ -462,7 +462,7 @@ function ResultGrid({
 
   return (
     <div className="grid-block">
-      {caption || total > 1 ? (
+      {caption || total > 1 || set.truncated ? (
         <div className="grid-caption">
           {caption ?? `Result set ${index + 1}`}
           {set.truncated ? " (truncated)" : ""}
@@ -570,7 +570,7 @@ function ResultGrid({
         </div>
       </div>
       <div className="affected">
-        {affectedText(set.rowsAffected)}
+        {set.rows.length.toLocaleString()} rows shown{set.truncated ? " (partial)" : ""}
         {note ? <span className="copy-note">{note}</span> : null}
       </div>
       {menu ? (

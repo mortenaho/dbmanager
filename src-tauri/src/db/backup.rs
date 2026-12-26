@@ -128,6 +128,28 @@ pub fn plan_writes(engine: EngineKind, sql: &str) -> Result<Vec<WritePlan>, Stri
     }
 }
 
+pub fn check_manual_sql(engine: EngineKind, sql: &str) -> Result<(), String> {
+    if engine == EngineKind::Mysql && (sql.contains("/*!") || sql.contains("/*M!")) {
+        return Err("Executable comments may implicitly commit. Finish the transaction first.".into());
+    }
+    let tokens = lex(sql);
+    let mut cases = 0usize;
+    for token in tokens.iter().filter(|t| t.kind == TokenKind::Word) {
+        let word = token.text.to_ascii_uppercase();
+        if word == "CASE" { cases += 1; }
+        if word == "END" && cases > 0 { cases -= 1; continue; }
+        if is_txn_word(&word) || matches!(word.as_str(), "USE" | "END" | "ABORT" | "AUTOCOMMIT" | "XA") {
+            return Err("Use the transaction toolbar. Database and transaction changes are locked.".into());
+        }
+        if engine == EngineKind::Mysql && matches!(word.as_str(),
+            "CREATE" | "ALTER" | "TRUNCATE" | "DROP" | "RENAME" | "GRANT" | "REVOKE" |
+            "LOCK" | "UNLOCK" | "ANALYZE" | "OPTIMIZE" | "REPAIR" | "FLUSH" | "RESET" | "INSTALL" | "UNINSTALL" | "CALL" | "EXECUTE" | "PREPARE" | "CHECK" | "CACHE") {
+            return Err("MySQL may implicitly commit this statement. Commit or roll back first.".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn batch_controls_transaction(sql: &str) -> bool {
     let tokens = lex(sql);
     let mut depth = 0i32;
@@ -212,6 +234,36 @@ pub fn payload_bytes(rows: &[Vec<Option<String>>]) -> usize {
     serde_json::to_vec(rows)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX)
+}
+
+/// Read the exact keys under review, never the original (possibly broad) WHERE clause.
+pub fn review_sql(engine: EngineKind, backup: &RowBackup, lock: bool) -> Result<Vec<String>, String> {
+    if backup.rows.is_empty() { return Ok(Vec::new()); }
+    if backup.key_columns.is_empty() {
+        return Err("Cannot verify restore conflicts without a primary key.".into());
+    }
+    let keys = backup.key_columns.iter().map(|name| {
+        column_index(&backup.columns, name).map(|i| (quote_ident(engine, name), i))
+            .ok_or_else(|| "Missing primary key in backup.".to_string())
+    }).collect::<Result<Vec<_>, _>>()?;
+    let order = keys.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+    let hint = if lock && engine == EngineKind::Mssql { " WITH (UPDLOCK, HOLDLOCK)" } else { "" };
+    let suffix = if lock && engine != EngineKind::Mssql { " FOR UPDATE" } else { "" };
+    let mut queries = Vec::new();
+    for chunk in backup.rows.chunks(100) {
+        let mut filters = Vec::new();
+        for row in chunk {
+            let mut terms = Vec::new();
+            for (name, index) in &keys {
+                let key = row.get(*index).and_then(Option::as_deref).ok_or("Invalid backup key.")?;
+                terms.push(format!("{name} = {}", sql_literal(engine, Some(key))));
+            }
+            filters.push(format!("({})", terms.join(" AND ")));
+        }
+        queries.push(format!("SELECT * FROM {}{hint} WHERE {} ORDER BY {order}{suffix}",
+            backup.table_sql, filters.join(" OR ")));
+    }
+    Ok(queries)
 }
 
 pub fn restore_statements(engine: EngineKind, backups: &[RowBackup]) -> Vec<String> {
@@ -1952,6 +2004,17 @@ mod tests {
     }
 
     #[test]
+    fn manual_session_rejects_target_changes_and_implicit_commits() {
+        assert!(check_manual_sql(EngineKind::Mysql, "SELECT 'DROP'; -- COMMIT").is_ok());
+        assert!(check_manual_sql(EngineKind::Mysql, "SELECT 1; ALTER TABLE t ADD x int").is_err());
+        assert!(check_manual_sql(EngineKind::Postgres, "UPDATE t SET x=1 WHERE id=2").is_ok());
+        assert!(check_manual_sql(EngineKind::Mssql, "USE another").is_err());
+        assert!(check_manual_sql(EngineKind::Postgres, "COMMIT").is_err());
+        assert!(check_manual_sql(EngineKind::Postgres, "SELECT CASE WHEN x=1 THEN 2 END FROM t").is_ok());
+        assert!(check_manual_sql(EngineKind::Mysql, "/*! DROP TABLE t */").is_err());
+    }
+
+    #[test]
     fn detects_transaction_control_outside_strings() {
         assert!(batch_controls_transaction(
             "BEGIN TRANSACTION; UPDATE users SET name = 'a' WHERE id = 1; COMMIT"
@@ -2037,6 +2100,9 @@ mod tests {
             identity_insert: false,
             overriding_system: true,
         };
+        let review = review_sql(EngineKind::Mssql, &update, true).unwrap();
+        assert_eq!(review, ["SELECT * FROM [dbo].[users] WITH (UPDLOCK, HOLDLOCK) WHERE ([id] = 1) OR ([id] = 2) ORDER BY [id]"]);
+        assert!(review_sql(EngineKind::Postgres, &delete, false).is_err());
         let statements = restore_statements(EngineKind::Mssql, &[update]);
         assert_eq!(statements.len(), 2);
         assert!(statements[0].contains("SET [name] = N'O''Brien'"));

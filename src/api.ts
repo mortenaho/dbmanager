@@ -122,20 +122,23 @@ export function executeSql(
   sql: string,
   maxRows = 5000,
   updateRoutines = false,
+  transactionId?: string,
+  operationId?: string,
 ): Promise<QueryResponse> {
-  return invoke<QueryResponse>("execute_sql", { connectionId, database, sql, maxRows, updateRoutines });
+  return invoke<QueryResponse>("execute_sql", { connectionId, database, sql, maxRows, updateRoutines, transactionId, operationId });
 }
 
-export function cancelSql(connectionId: string): Promise<void> {
-  return invoke("cancel_sql", { connectionId });
+export function cancelSql(connectionId: string, operationId?: string): Promise<void> {
+  return invoke("cancel_sql", { connectionId, operationId });
 }
 
 export function parseSql(
   connectionId: string,
   database: string,
   sql: string,
+  operationId?: string,
 ): Promise<QueryResponse> {
-  return invoke<QueryResponse>("parse_sql", { connectionId, database, sql });
+  return invoke<QueryResponse>("parse_sql", { connectionId, database, sql, operationId });
 }
 
 export function loadProfiles(): Promise<Profile[]> {
@@ -156,24 +159,27 @@ export function deleteProfile(id: string): Promise<void> {
   return invoke("delete_profile", { id });
 }
 
-export function listHistory(needle = ""): Promise<HistoryQuery[]> {
-  return invoke<HistoryQuery[]>("list_history", { needle, limit: 200 });
+export function listHistory(needle = "", filters = {}): Promise<HistoryQuery[]> {
+  return invoke<HistoryQuery[]>("list_history", { needle, filters, limit: 500 });
 }
 
 export function getHistory(id: number): Promise<HistoryDetail> {
   return invoke<HistoryDetail>("get_history", { id });
 }
 
-export function rollbackHistory(connectionId: string, id: number): Promise<QueryResponse> {
-  return invoke<QueryResponse>("rollback_history", { connectionId, id });
+export function rollbackHistory(connectionId: string, id: number, reviewed?: QueryResponse["resultSets"]): Promise<QueryResponse> {
+  return invoke<QueryResponse>("rollback_history", { connectionId, id, reviewed });
 }
 
-export function deleteHistory(id: number): Promise<void> {
-  return invoke("delete_history", { id });
-}
-
-export function clearHistory(): Promise<void> {
-  return invoke("clear_history");
+export async function confirmHistoryDeletion(id?: number): Promise<boolean> {
+  const counts = await invoke<number[]>("history_deletion_counts", { id });
+  const [queries, results, backups, logs] = counts;
+  const scope = id == null ? "all history across all connections, including filtered-out entries" : `history entry #${id}`;
+  if (!window.confirm(
+    `Permanently delete ${scope}?\n\nQueries: ${queries}\nResult sets: ${results}\nRow backups: ${backups}\nLogs: ${logs}`,
+  )) return false;
+  await invoke(id == null ? "clear_history" : "delete_history", { id, expected: counts });
+  return true;
 }
 
 export function listEvents(needle = ""): Promise<AppEvent[]> {

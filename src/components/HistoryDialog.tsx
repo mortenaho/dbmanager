@@ -1,5 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { deleteHistory, getHistory, listEvents, listHistory } from "../api";
+import { confirmHistoryDeletion, getHistory, listEvents, listHistory } from "../api";
 import {
   engineLabel,
   errorText,
@@ -16,14 +17,25 @@ type Props = {
   version: number;
   onClose: () => void;
   onOpenSettings: () => void;
-  onOpenQuery: (database: string, sql: string) => void;
+  onOpenQuery: (entry: HistoryDetail) => void;
   onExport: (format: "xlsx" | "json", detail: HistoryDetail) => void;
   onClear: () => void;
   onRollback: (detail: HistoryDetail) => Promise<void>;
 };
 
+const defaults = { offset: 0, connection: "", database: "", status: "", from: "", until: "", sort: "", favorites: false };
+
+function boundary(date: string, next = false) {
+  if (!date) return "";
+  const day = new Date(date + "T00:00:00");
+  if (next) day.setDate(day.getDate() + 1);
+  return day.toISOString();
+}
+
 export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, onExport, onClear, onRollback }: Props) {
   const [tab, setTab] = useState<"queries" | "log">("queries");
+  const [filters, setFilters] = useState(defaults);
+  const [revision, refresh] = useState(0);
   const [filter, setFilter] = useState("");
   const [queries, setQueries] = useState<HistoryQuery[]>([]);
   const [events, setEvents] = useState<AppEvent[]>([]);
@@ -40,7 +52,7 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
     let cancel = false;
     setListLoading(true);
     const handle = window.setTimeout(() => {
-      const request = tab === "queries" ? listHistory(filter) : listEvents(filter);
+      const request = tab === "queries" ? listHistory(filter, { ...filters, from: boundary(filters.from), until: boundary(filters.until, true) }) : listEvents(filter);
       request
         .then((rows) => {
           if (cancel) return;
@@ -66,7 +78,7 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
       cancel = true;
       window.clearTimeout(handle);
     };
-  }, [tab, filter, version]);
+  }, [tab, filter, filters, version, revision]);
 
   useEffect(() => {
     if (tab !== "queries" || selectedId == null) {
@@ -92,7 +104,7 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
     return () => {
       cancel = true;
     };
-  }, [tab, selectedId, version]);
+  }, [tab, selectedId, version, revision]);
 
   const canRollback = detail?.backups.some((backup) => !backup.rolledBack) ?? false;
 
@@ -110,9 +122,9 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
   }
 
   async function removeSelected() {
-    if (selectedId == null || !window.confirm("Delete this history entry, its results and row backups?")) return;
+    if (selectedId == null) return;
     try {
-      await deleteHistory(selectedId);
+      if (!(await confirmHistoryDeletion(selectedId))) return;
       setQueries((current) => current.filter((item) => item.id !== selectedId));
       setSelectedId(null);
       setDetail(null);
@@ -143,9 +155,30 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
               value={filter}
               placeholder="Search SQL, database, or server"
               aria-label="Filter history"
-              onChange={(event) => setFilter(event.target.value)}
+              onChange={(event) => { setFilters({ ...filters, offset: 0 }); setFilter(event.target.value); }}
             />
           </div>
+          {tab === "queries" && <div className="history-filters">
+            {(["connection", "database", "from", "until"] as const).map(key =>
+              <label key={key}>{key === "until" ? "Through" : key}
+                <input type={key === "from" || key === "until" ? "date" : "text"}
+                  placeholder={key === "connection" ? "user@host:port" : key} value={filters[key]}
+                  onChange={e => setFilters({ ...filters, offset: 0, [key]: e.target.value })} />
+              </label>)}
+            <select aria-label="Status" value={filters.status} onChange={e => setFilters({ ...filters, offset: 0, status: e.target.value })}>
+              <option value="">All statuses</option><option value="ok">Success</option><option value="failed">Failed or blocked</option>
+            </select>
+            <select aria-label="Sort" value={filters.sort} onChange={e => setFilters({ ...filters, offset: 0, sort: e.target.value })}>
+              <option value="">Newest</option><option value="slow">Longest first</option><option value="fast">Shortest first</option>
+            </select>
+            <label><input type="checkbox" checked={filters.favorites} onChange={e => setFilters({ ...filters, offset: 0, favorites: e.target.checked })} /> Favorites</label>
+            <button onClick={() => { setFilters(defaults); setFilter(""); }}>Reset</button>
+            {(filters.offset > 0 || queries.length === 500) && <>
+              <button disabled={listLoading || !filters.offset} onClick={() => setFilters({ ...filters, offset: filters.offset - 500 })}>Previous</button>
+              <span>Page {1 + filters.offset / 500}</span>
+              <button disabled={listLoading || queries.length < 500} onClick={() => setFilters({ ...filters, offset: filters.offset + 500 })}>Next</button>
+            </>}
+          </div>}
           {error ? <div className="dialog-error history-error">{error}</div> : null}
           {listLoading || detailLoading ? (
             <div className="empty-results" role="status">
@@ -184,7 +217,7 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
                       <th>Time</th>
                       <th>Database</th>
                       <th>Status</th>
-                      <th>Rows</th>
+                      <th>Read / affected</th>
                       <th>Backup</th>
                       <th>SQL</th>
                     </tr>
@@ -199,15 +232,15 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
                           if (item.backupRows <= 0) setView("results");
                         }}
                       >
-                        <td className="history-when">{formatWhen(item.createdAt)}</td>
+                        <td className="history-when">{formatWhen(item.createdAt)}<div>{item.elapsedMs} ms</div></td>
                         <td>
                           <div>{item.databaseName || "—"}</div>
                           <div className="history-sub">
-                            {engineLabel(item.engine as EngineKind)} {item.server}
+                            {engineLabel(item.engine as EngineKind)} {item.account != null ? item.account + "@" : ""}{item.server}
                           </div>
                         </td>
                         <td>{statusBadge(item.status)}</td>
-                        <td>{item.rowCount.toLocaleString()}</td>
+                        <td>{item.fetched ?? "?"} / {item.affected ?? "?"}</td>
                         <td>
                           <div className="history-backup-cell">
                             {backupBadge(item)}
@@ -242,7 +275,7 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
                         {statusBadge(detail.status)}
                         <span>{formatWhen(detail.createdAt)}</span>
                         <span>{detail.databaseName || "No database"}</span>
-                        <span>{detail.rowCount.toLocaleString()} affected</span>
+                        <span>{detail.fetched ?? "?"} read / {detail.affected ?? "?"} affected</span>
                         <span>{detail.elapsedMs.toLocaleString()} ms</span>
                       </div>
                       <pre className="history-sql">{detail.sql}</pre>
@@ -318,7 +351,14 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
           )}
         </div>
         <div className="dialog-actions">
-          <button type="button" disabled={!detail} onClick={() => detail && onOpenQuery(detail.databaseName, detail.sql)}>
+          <button type="button" disabled={!detail || listLoading || detailLoading} onClick={async () => {
+            if (!detail) return;
+            try {
+              await invoke("favorite_history", { id: detail.id, favorite: !detail.favorite });
+              refresh(n => n + 1);
+            } catch (reason) { setError(errorText(reason)); }
+          }}>{detail?.favorite ? "Remove favorite" : "Favorite query"}</button>
+          <button type="button" disabled={!detail || listLoading || detailLoading} onClick={() => detail && onOpenQuery(detail)}>
             <NewQueryIcon />
             Open in new query
           </button>

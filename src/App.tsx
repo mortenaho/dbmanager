@@ -17,7 +17,7 @@ import {
   listObjects,
   loadProfiles,
   parseSql,
-  clearHistory,
+  confirmHistoryDeletion,
   rollbackHistory,
   generateScript,
   logEvent,
@@ -62,10 +62,7 @@ import {
   SunIcon,
 } from "./components/Icons";
 import { CreateDatabaseDialog } from "./components/CreateDatabaseDialog";
-<<<<<<< HEAD
 import { pinKey, profileKey, qualified, readPins, type Location as ExplorerLocation } from "./sql/explorer";
-=======
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
 import { ObjectExplorer, type ObjectActions } from "./components/ObjectExplorer";
 import { FullBackupDialog } from "./components/FullBackupDialog";
 import { DropObjectDialog, type DropTarget } from "./components/DropObjectDialog";
@@ -136,6 +133,9 @@ export default function App() {
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [restorePreview, setRestorePreview] = useState<{
+    target: string; detail: HistoryDetail; current: ResultSet[]; decide: (apply: boolean) => void;
+  } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setTheme] = useState<ColorScheme>(() => storedTheme());
@@ -245,9 +245,10 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (dropTarget) return;
+      if (dropTarget || closePending.current) return;
       if (event.key === "Escape") {
-        if (settingsOpen) setSettingsOpen(false);
+        if (restorePreview) restorePreview.decide(false);
+        else if (settingsOpen) setSettingsOpen(false);
         else if (helpOpen) setHelpOpen(false);
         else if (aboutOpen) setAboutOpen(false);
         else if (historyOpen) setHistoryOpen(false);
@@ -295,7 +296,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tabs, tableDesigns, designDbml, connectOpen, aboutOpen, helpOpen, createDbId, dropTarget, rename, scriptJob, historyOpen, settingsOpen]);
+  }, [tabs, tableDesigns, designDbml, connectOpen, aboutOpen, helpOpen, createDbId, dropTarget, rename, scriptJob, historyOpen, settingsOpen, restorePreview]);
 
   useEffect(() => {
     const isScriptPath = (path: string) => /\.(sql|txt|pgsql|mysql|mssql)$/i.test(path);
@@ -549,33 +550,55 @@ export default function App() {
     };
   }, [autoDrafts, tabs, connections]);
 
-  function canClose(include: (id: string) => boolean, exiting = false) {
+  const [closePrompt, setClosePrompt] = useState<{
+    scripts: QueryTab[]; decide: (choice: "save" | "discard" | "cancel") => void;
+  } | null>(null);
+  const closePending = useRef(false);
+  async function canClose(include: (id: string) => boolean, exiting = false) {
+    if (closePending.current) return false;
     const closing = tabs.filter(tab => include(tab.id));
+    if (closing.some(tab => tab.transaction || tab.changingTransaction)) {
+      showNotice("Commit or roll back the open transaction before closing.");
+      return false;
+    }
     if (closing.some(tab => tab.running)) {
       showNotice("Cancel the running query before closing.");
       return false;
     }
     const preserved = exiting && autoDrafts && flushDrafts();
+    const scripts = closing.filter(tab => !preserved && tab.sql !== tab.savedSql);
     const dirty = [
-      ...closing.filter(tab => !preserved && tab.sql !== tab.savedSql).map(tab => tab.title),
       ...tableDesigns.filter(doc => include(doc.id) && doc.dirty).map(doc => doc.name || "New Table"),
       ...(include("design") && designDbml !== SAMPLE_DBML ? ["Database Diagram"] : []),
     ];
-    return !dirty.length || window.confirm("Discard unsaved changes?\n\n" + dirty.join("\n"));
+    if (dirty.length && !window.confirm("Discard unsaved changes?\n\n" + dirty.join("\n"))) return false;
+    if (!scripts.length) return true;
+    closePending.current = true;
+    try {
+      const choice = await new Promise<"save" | "discard" | "cancel">(decide => setClosePrompt({ scripts, decide }));
+      setClosePrompt(null);
+      if (choice === "cancel") return false;
+      if (choice === "save") {
+        for (const script of scripts) if (!(await saveScript(script))) return false;
+      }
+      return tabsRef.current.every(t => !include(t.id) || (!t.running && !t.transaction && !t.changingTransaction &&
+        closing.some(old => old.id === t.id && old.sql === t.sql)));
+    } finally { closePending.current = false; }
   }
 
   const closeGuard = useRef(canClose);
   closeGuard.current = canClose;
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
-    const listener = getCurrentWindow().onCloseRequested(event => {
-      if (!closeGuard.current(() => true, true)) event.preventDefault();
+    const listener = getCurrentWindow().onCloseRequested(async event => {
+      event.preventDefault();
+      if (await closeGuard.current(() => true, true)) await getCurrentWindow().destroy();
     });
     return () => { void listener.then(unlisten => unlisten()); };
   }, []);
 
-  function closeTab(id: string) {
-    if (!canClose(key => key === id)) return;
+  async function closeTab(id: string) {
+    if (!(await canClose(key => key === id))) return;
     const sibling = split?.first === id ? split.second : split?.second === id ? split.first : null;
     if (sibling) setSplit(null);
     const order = [
@@ -612,10 +635,10 @@ export default function App() {
     setTabs((current) => current.filter((tab) => tab.id !== id));
   }
 
-  function closeTabs(keepId: string | null) {
+  async function closeTabs(keepId: string | null) {
     const remaining = retainedTabs(tabs, keepId);
     const keep = new Set(remaining.map(t => t.id));
-    if (!canClose(key => key !== keepId && !keep.has(key))) return;
+    if (!(await canClose(key => key !== keepId && !keep.has(key)))) return;
     setSplit(null);
     if (keepId?.startsWith("td:")) {
       setTableDesigns((current) => current.filter((doc) => doc.id === keepId));
@@ -638,7 +661,7 @@ export default function App() {
     for (const tab of tabs) {
       if (!keep.has(tab.id)) editors.current.delete(tab.id);
     }
-    setTabs(remaining);
+    setTabs(current => current.filter(t => keep.has(t.id)));
     setActiveTabId(remaining.find(t => t.id === keepId)?.id ?? remaining.find(t => t.id === activeTabId)?.id ?? remaining[0]?.id ?? null);
   }
 
@@ -658,38 +681,53 @@ export default function App() {
 
   async function cancelQuery() {
     const tab = tabsRef.current.find((item) => item.id === activeRef.current);
-    if (!tab?.running || !tab.connectionId) return;
-    nextRunToken(tab.id);
-    const started = tab.runStartedAt ?? Date.now();
+    if (!tab?.running || !tab.connectionId || tab.cancelling) return;
+    patchTab(tab.id, { cancelling: true });
     try {
-      await cancelSql(tab.connectionId);
-    } catch {
-      // The local token already abandons the in-flight result.
+      await cancelSql(tab.transaction?.id ?? tab.connectionId, tab.operationId);
+    } catch (reason) {
+      if (tabsRef.current.find(t => t.id === tab.id)?.operationId === tab.operationId) {
+        patchTab(tab.id, { cancelling: false });
+        showNotice(errorText(reason));
+      }
     }
-    patchTab(tab.id, {
-      running: false,
-      runStartedAt: null,
-      resultSets: [],
-      elapsedMs: Math.round(Date.now() - started),
-      activePane: "messages",
-      messages: [{ level: "info", text: "Query was cancelled." }],
-    });
+  }
+
+  const transactionChanges = useRef(new Set<string>());
+  async function changeTransaction(tab: QueryTab, action: "begin" | "commit" | "rollback") {
+    if (!tab.connectionId || tab.running || transactionChanges.current.has(tab.id)) return;
+    transactionChanges.current.add(tab.id);
+    patchTab(tab.id, { changingTransaction: true });
+    try {
+      if (action === "begin" && !tab.transaction) {
+        const id = await invoke<string>("begin_manual", { connectionId: tab.connectionId, database: tab.database });
+        patchTab(tab.id, { transaction: { id, started: Date.now() } });
+      } else if (tab.transaction && action !== "begin") {
+        await invoke("finish_manual", { id: tab.transaction.id, commit: action === "commit" });
+        patchTab(tab.id, { transaction: undefined });
+        showNotice(action === "commit" ? "Transaction committed." : "Transaction rolled back.");
+        setHistoryVersion(n => n + 1);
+      }
+    } catch (reason) {
+      const message = errorText(reason);
+      if (/Session discarded|Transaction no longer exists|Transaction committed but/.test(message)) patchTab(tab.id, { transaction: undefined });
+      showNotice(message);
+    } finally {
+      transactionChanges.current.delete(tab.id);
+      patchTab(tab.id, { changingTransaction: false });
+    }
   }
 
   async function runQuery(updateRoutines = false) {
     if (detailsActiveRef.current || designActiveRef.current || tableDesignRef.current) return;
     const tab = tabsRef.current.find((item) => item.id === activeRef.current);
-    if (!tab || tab.running) return;
+    if (!tab || tab.running || tab.changingTransaction || transactionChanges.current.has(tab.id)) return;
     if (!tab.connectionId) {
       openConnect();
       return;
     }
     const connection = connectionsRef.current.find(c => c.id === tab.connectionId);
-<<<<<<< HEAD
     if (!targetAvailable(tab, connection)) {
-=======
-    if (!connection || connection.offline || (tab.database && !connection.databases.includes(tab.database))) {
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
       showNotice("Reconnect or select an available database before running.");
       return;
     }
@@ -698,6 +736,10 @@ export default function App() {
     const started = Date.now();
     patchTab(tab.id, {
       running: true,
+      cancelling: false,
+      operationId: tab.id + ":" + token,
+      resultTarget: connection?.username + "@" + connection?.host + ":" + connection?.port + " / " + tab.database,
+      fullResults: undefined,
       runStartedAt: started,
       messages: [],
       resultSets: [],
@@ -705,7 +747,7 @@ export default function App() {
       activePane: "results",
     });
     try {
-      const response = await executeSql(tab.connectionId, tab.database, target.sql, 5000, updateRoutines);
+      const response = await executeSql(tab.connectionId, tab.database, target.sql, 20000, updateRoutines, tab.transaction?.id, tab.id + ":" + token);
       if (!isCurrentRun(tab.id, token)) return;
       if (target.selected) {
         response.messages = [{ level: "info", text: "Executed the selected text." }, ...response.messages];
@@ -720,7 +762,9 @@ export default function App() {
       patchTab(tab.id, {
         running: false,
         runStartedAt: null,
-        resultSets: response.resultSets,
+        fullResults: response.resultSets.some(s => s.rows.length > 5000) && !response.resultSets.some(s => s.truncated)
+          ? response.resultSets : undefined,
+        resultSets: response.resultSets.map(s => s.rows.length > 5000 ? { ...s, rows: s.rows.slice(0, 5000), truncated: true } : s),
         messages: response.messages,
         elapsedMs: response.elapsedMs,
         activePane: failed || guard ? "messages" : "results",
@@ -731,17 +775,16 @@ export default function App() {
     } catch (reason) {
       if (!isCurrentRun(tab.id, token)) return;
       const text = errorText(reason);
-      if (connectionFailure.test(text)) {
+      if (!tab.transaction && connectionFailure.test(text)) {
         setConnections(items => items.map(c => c.id === tab.connectionId ? { ...c, offline: true, connectionError: text } : c));
       }
-      const cancelled = /cancel+ed/i.test(text);
       patchTab(tab.id, {
         running: false,
         runStartedAt: null,
         resultSets: [],
         elapsedMs: Math.round(Date.now() - started),
         activePane: "messages",
-        messages: [{ level: cancelled ? "info" : "error", text: cancelled ? "Query was cancelled." : text }],
+        messages: [{ level: "error", text }],
       });
     }
   }
@@ -761,9 +804,10 @@ export default function App() {
     const target = executionSql(editors.current.get(tab.id), tab.sql);
     const token = nextRunToken(tab.id);
     const started = Date.now();
-    patchTab(tab.id, { running: true, runStartedAt: started, elapsedMs: 0 });
+    if (tab.transaction || tab.changingTransaction) { showNotice("Finish the transaction before parsing on the main session."); return; }
+    patchTab(tab.id, { running: true, cancelling: false, operationId: tab.id + ":" + token, runStartedAt: started, elapsedMs: 0 });
     try {
-      const response = await parseSql(tab.connectionId, tab.database, target.sql);
+      const response = await parseSql(tab.connectionId, tab.database, target.sql, tab.id + ":" + token);
       if (!isCurrentRun(tab.id, token)) return;
       if (target.selected) {
         response.messages = [{ level: "info", text: "Parsed the selected text." }, ...response.messages];
@@ -781,13 +825,12 @@ export default function App() {
       if (connectionFailure.test(text)) {
         setConnections(items => items.map(c => c.id === tab.connectionId ? { ...c, offline: true, connectionError: text } : c));
       }
-      const cancelled = /cancel+ed/i.test(text);
       patchTab(tab.id, {
         running: false,
         runStartedAt: null,
         elapsedMs: Math.round(Date.now() - started),
         activePane: "messages",
-        messages: [{ level: cancelled ? "info" : "error", text: cancelled ? "Query was cancelled." : text }],
+        messages: [{ level: "error", text }],
       });
     }
   }
@@ -827,6 +870,10 @@ export default function App() {
   }
 
   async function applyRename(target: RenameTarget, newName: string) {
+    if (target.kind === "database" && tabsRef.current.some(t => t.connectionId === target.connectionId &&
+        t.database === target.database && (t.transaction || t.changingTransaction || t.running))) {
+      throw new Error("Finish running queries and transactions before renaming this database.");
+    }
     if (target.kind === "table" && target.objectKind === "table" && tableDesigns.some(doc =>
       doc.connectionId === target.connectionId && doc.database === target.database &&
       doc.schema === target.schema && doc.name === target.name
@@ -941,6 +988,7 @@ export default function App() {
       else if (await saveSqlFile(defaultPath, tab.sql) !== "saved") return;
       patchTab(tab.id, { savedSql: tab.sql, filePath: path, title: path?.split(/[/\\]/).pop() || defaultPath });
       showNotice("SQL script saved.");
+      return true;
     } catch (reason) {
       showNotice(errorText(reason));
     } finally {
@@ -956,6 +1004,7 @@ export default function App() {
     fileName: string,
     contents: string | Uint8Array,
     filter: { name: string; extensions: string[] },
+    onPath?: (path: string) => void,
   ): Promise<"saved" | "cancelled"> {
     const tauri = "__TAURI_INTERNALS__" in window || "__TAURI__" in window;
     if (!tauri) {
@@ -969,6 +1018,7 @@ export default function App() {
       link.download = fileName;
       link.click();
       URL.revokeObjectURL(url);
+      onPath?.(fileName);
       return "saved";
     }
     const path = await invoke<string | null>("plugin:dialog|save", {
@@ -983,6 +1033,7 @@ export default function App() {
     } else {
       await invoke("write_binary_file", { path, contentsBase64: bytesToBase64(contents) });
     }
+    onPath?.(path);
     return "saved";
   }
 
@@ -1089,12 +1140,14 @@ export default function App() {
     )) return;
     const base = (title || "results").replace(/\.sql$/i, "").replace(/[\\/:*?"<>|]/g, "_") || "results";
     try {
+      let destination = "";
+      const savedPath = (path: string) => { destination = path; };
       const saved =
         format === "json"
-          ? await saveFile(`${base}.json`, resultsToJson(grids), { name: "JSON", extensions: ["json"] })
-          : await saveFile(`${base}.xlsx`, resultsToXlsx(grids), { name: "Excel workbook", extensions: ["xlsx"] });
+          ? await saveFile(`${base}.json`, resultsToJson(grids), { name: "JSON", extensions: ["json"] }, savedPath)
+          : await saveFile(`${base}.xlsx`, resultsToXlsx(grids), { name: "Excel workbook", extensions: ["xlsx"] }, savedPath);
       if (saved === "saved") {
-        showNotice(format === "json" ? "Results saved as JSON." : "Results saved as Excel.");
+        showNotice(grids.reduce((sum, grid) => sum + grid.rows.length, 0) + " rows saved to " + destination);
         void logEvent("info", "export", `Saved results as ${format.toUpperCase()}.`).catch(() => undefined);
       }
     } catch (reason) {
@@ -1104,13 +1157,20 @@ export default function App() {
 
   function exportResults(format: "xlsx" | "json") {
     if (!activeTab) return;
+    if (activeTab.fullResults) {
+      const total = activeTab.fullResults.reduce((n, s) => n + s.rows.length, 0);
+      if (window.confirm("The grid is limited to 5,000 rows per result. Export all " + total +
+        " captured rows? Choose Cancel to review the limited export instead.")) {
+        void exportSets(format, activeTab.fullResults, activeTab.title);
+        return;
+      }
+    }
     void exportSets(format, activeTab.resultSets, activeTab.title);
   }
 
   async function clearSavedHistory() {
-    if (!window.confirm("Delete all saved queries, row backups, results, and logs?")) return;
     try {
-      await clearHistory();
+      if (!(await confirmHistoryDeletion())) return;
       setHistoryVersion((value) => value + 1);
       showNotice("History cleared.");
     } catch (reason) {
@@ -1120,7 +1180,7 @@ export default function App() {
 
   async function rollbackSaved(detail: HistoryDetail) {
     const matches = connections.filter(
-      (item) => item.engine === detail.engine && `${item.host}:${item.port}` === detail.server,
+      (item) => item.username === detail.account && item.engine === detail.engine && `${item.host}:${item.port}` === detail.server,
     );
     const connection = matches.find((item) => item.id === activeTab?.connectionId) ?? (matches.length === 1 ? matches[0] : undefined);
     if (!connection && matches.length > 1) throw new Error("Select the target connection in a query tab first.");
@@ -1128,10 +1188,14 @@ export default function App() {
       throw new Error(`Connect to ${detail.server} before rolling back this change.`);
     }
     if (connection.readOnly || connection.offline) throw new Error("Select an online, writable connection.");
-    const affected = detail.backups.filter(item => !item.rolledBack).map(item => item.tableName + " (" + item.rowCount + " rows)");
-    if (!affected.length || !window.confirm("Restore backed-up rows? This may overwrite newer changes.\n\n" +
-      connection.username + " @ " + detail.server + " / " + detail.databaseName + "\n" + affected.join("\n"))) return;
-    const response = await rollbackHistory(connection.id, detail.id);
+    const preview = await rollbackHistory(connection.id, detail.id);
+    const approved = await new Promise<boolean>(decide => setRestorePreview({
+      target: connection.username + " @ " + detail.server + " / " + detail.databaseName,
+      detail, current: preview.resultSets, decide,
+    }));
+    setRestorePreview(null);
+    if (!approved) return;
+    const response = await rollbackHistory(connection.id, detail.id, preview.resultSets);
     setHistoryVersion((value) => value + 1);
     const failed = response.messages.find((message) => message.level === "error");
     if (failed) throw new Error(failed.text);
@@ -1276,12 +1340,8 @@ export default function App() {
       setConnectError("");
       openTab(connection.id, connection.database);
       try {
-<<<<<<< HEAD
         const saved = await saveProfile(connection.id, { ...profile, lastConnectedAt: new Date().toISOString() });
         setConnections(items => items.map(c => c.id === connection.id ? { ...c, profileId: saved.id } : c));
-=======
-        await saveProfile(connection.id, { ...profile, lastConnectedAt: new Date().toISOString() });
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
       } catch (reason) {
         showNotice("Connected for this session. Profile not saved: " + errorText(reason));
         return;
@@ -1302,14 +1362,10 @@ export default function App() {
       setConnections((current) =>
         current.map((connection) => (connection.id === id ? { ...connection, databases, offline: false, connectionError: undefined } : connection)),
       );
-<<<<<<< HEAD
       const missing = new Set(tabsRef.current.filter(tab => tab.connectionId === id && tab.database && !databases.includes(tab.database))
         .map(tab => tab.database));
       showNotice(missing.size ? "Connected. Unavailable: " + [...missing].join(", ") + ". Select another database before running."
         : "Connected. Review the selected database before running.");
-=======
-      showNotice("Connected. Review the selected database before running.");
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     } catch (reason) {
       setConnections(items => items.map(c => c.id === id ? { ...c, offline: true, connectionError: errorText(reason) } : c));
       showNotice(errorText(reason));
@@ -1317,11 +1373,15 @@ export default function App() {
   }
 
   async function disconnect(id: string) {
+    if (tabsRef.current.some(t => t.connectionId === id && (t.transaction || t.changingTransaction))) {
+      showNotice("Commit or roll back open transactions before disconnecting.");
+      return;
+    }
     if (tabsRef.current.some(t => t.connectionId === id && t.running)) {
       showNotice("Cancel running queries before disconnecting.");
       return;
     }
-    await disconnectServer(id).catch(() => undefined);
+    try { await disconnectServer(id); } catch (reason) { showNotice(errorText(reason)); return; }
     setTabs(items => items.map(t => t.connectionId === id ? { ...t, connectionId: null } : t));
     setDetails(current => current?.connection.id === id ? null : current);
     if (detailsConnection?.id === id) setDetailsActive(false);
@@ -1433,7 +1493,6 @@ export default function App() {
     });
     return () => cancelAnimationFrame(frame);
   }, [activeTabId, editorLocked]);
-<<<<<<< HEAD
   function insertExplorerName(source: ExplorerLocation, x: number, y: number) {
     for (const [id, editor] of editors.current) {
       const node = editor.getDomNode();
@@ -1456,8 +1515,6 @@ export default function App() {
     }
   }
 
-=======
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
   const objectActions: ObjectActions = {
     onNewQuery: newQuery,
     onSelectTop: openTab,
@@ -1964,7 +2021,7 @@ export default function App() {
                     {tab.pinned && <button className="pin-mark" title="Unpin Tab" onClick={() => setTabs(current => togglePin(current, tab.id))}>
                       <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M5 1h6v2h-1v4l3 3v1H9l-1 5-1-5H3v-1l3-3V3H5z" /></svg>
                     </button>}
-                    <span title={tab.filePath || tab.title}>{tab.previousTarget && !tab.connectionId && "Offline / " + tab.previousTarget + " / "}{tab.sql !== tab.savedSql && "\u25cf "}{tab.title}{tab.database && " / " + tab.database}</span>
+                    <span title={tab.filePath || tab.title}>{tab.previousTarget && !tab.connectionId && "Offline / " + tab.previousTarget + " / "}{tab.sql !== tab.savedSql && "\u25cf "}{tab.title}{tab.database && " / " + tab.database}{tab.transaction && " / TX " + new Date(tab.transaction.started).toLocaleTimeString()}</span>
                     <EnvironmentTag connection={connections.find(c => c.id === tab.connectionId)} />
                     <button
                       className="close"
@@ -1982,26 +2039,23 @@ export default function App() {
               </div>
               {!editorLocked && (
                 <div className="toolbar">
+                  {activeTab?.transaction ? <>
+                    <button className="tool" disabled={activeTab.running || activeTab.changingTransaction} onClick={() => void changeTransaction(activeTab, "commit")}>Commit</button>
+                    <button className="tool" disabled={activeTab.running || activeTab.changingTransaction} onClick={() => void changeTransaction(activeTab, "rollback")}>Rollback</button>
+                  </> : <button className="tool" disabled={!activeTab || activeTab.running || activeTab.changingTransaction || !activeConnection || activeConnection.readOnly || unavailable}
+                    onClick={() => activeTab && void changeTransaction(activeTab, "begin")}>Begin</button>}
                   {activeTab?.running ? (
                     <button className="tool stop" title="Cancel executing query (Esc)" disabled={editorLocked} onMouseDown={(event) => event.preventDefault()} onClick={() => void cancelQuery()}>
                       <StopIcon />
-                      <span>Cancel</span>
+                      <span>{activeTab.cancelling ? "Cancelling..." : "Cancel"}</span>
                     </button>
                   ) : (
-<<<<<<< HEAD
                     <button className="tool primary" title="Execute (F5). Runs the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || unavailable} onMouseDown={(event) => event.preventDefault()} onClick={() => void runQuery()}>
-=======
-                    <button className="tool primary" title="Execute (F5). Runs the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || activeConnection?.offline} onMouseDown={(event) => event.preventDefault()} onClick={() => void runQuery()}>
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
                       <PlayIcon />
                       <span>Run</span>
                     </button>
                   )}
-<<<<<<< HEAD
                   <button className="tool" title="Parse (Ctrl+F5). Checks the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || activeTab.running || unavailable} onMouseDown={(event) => event.preventDefault()} onClick={() => void parseQuery()}>
-=======
-                  <button className="tool" title="Parse (Ctrl+F5). Checks the highlighted text, or the whole script when nothing is selected." disabled={editorLocked || !activeTab || activeTab.running} onMouseDown={(event) => event.preventDefault()} onClick={() => void parseQuery()}>
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
                     <CheckIcon />
                   </button>
                   <button className="tool" title="Format SQL (Shift+Alt+F)" disabled={editorLocked || !activeTab} onClick={() => formatQuery()}>
@@ -2011,7 +2065,8 @@ export default function App() {
                   <select
                     className="conn-select"
                     value={detailsConnection ? detailsConnection.id : activeTab?.connectionId ?? ""}
-                    disabled={!activeTab || activeTab.running}
+                    title={activeTab?.transaction ? "Finish the transaction before changing connection" : undefined}
+                    disabled={!activeTab || activeTab.running || !!activeTab.transaction || activeTab.changingTransaction}
                     onChange={(event) => {
                       if (!activeTab) return;
                       const connection = connections.find((item) => item.id === event.target.value);
@@ -2031,7 +2086,8 @@ export default function App() {
                   <select
                     className="db-select"
                     value={barDatabase}
-                    disabled={!barConnection || barConnection.offline || activeTab?.running}
+                    title={activeTab?.transaction ? "Finish the transaction before changing database" : undefined}
+                    disabled={!barConnection || barConnection.offline || activeTab?.running || !!activeTab?.transaction || activeTab?.changingTransaction}
                     onChange={(event) => activeTab && !editorLocked && patchTab(activeTab.id, { database: event.target.value })}
                   >
                     {(barConnection?.databases ?? []).map((database) => (
@@ -2063,6 +2119,11 @@ export default function App() {
                       current.map((item) => (item.id === doc.id ? { ...item, schema, name, dirty: false } : item)),
                     );
                     setExplorerReload((value) => value + 1);
+                    if (details?.connection.id === doc.connectionId && details.database === doc.database) {
+                      void listObjects(doc.connectionId, doc.database).then(objects => {
+                        setDetails(current => current === details ? { ...current, objects: objects.filter(o => o.kind === current.folder) } : current);
+                      }).catch(reason => showNotice(errorText(reason)));
+                    }
                   }}
                 />
                 </div>
@@ -2244,7 +2305,7 @@ export default function App() {
           <span className="executing">
             <span className="executing-spinner" aria-hidden="true" />
             <span>
-              Executing...
+              {activeTab.cancelling ? "Cancelling..." : "Executing..."}
               {activeTab.runStartedAt != null
                 ? ` ${Math.max(0, Math.round((clock || Date.now()) - activeTab.runStartedAt)).toLocaleString()} ms`
                 : ""}
@@ -2270,6 +2331,7 @@ export default function App() {
                 ? `${activeTab.elapsedMs} ms`
                 : ""}
           </span>
+          <span>{activeTab?.resultTarget}</span>
           <span>{activeTab && !activeTab.running ? `${rowCount.toLocaleString()} rows` : ""}</span>
           <span>
             Ln {activeTab?.line ?? 1}, Col {activeTab?.column ?? 1}
@@ -2362,19 +2424,61 @@ export default function App() {
         />
       ) : null}
       {dropActive ? <div className="drop-hint">Drop SQL script to open in a new query tab</div> : null}
+      {closePrompt && <div className="overlay front" onKeyDown={event => {
+        event.stopPropagation();
+        if (event.key === "Escape") closePrompt.decide("cancel");
+      }}>
+        <div className="dialog" role="alertdialog" aria-label="Save changes">
+          <div className="dialog-title">Save changes before closing?</div>
+          <div className="dialog-body">{closePrompt.scripts.map(t => <div key={t.id}>{t.filePath || t.title}</div>)}</div>
+          <div className="dialog-actions">
+            <button onClick={() => closePrompt.decide("save")}>Save</button>
+            <button onClick={() => closePrompt.decide("discard")}>Discard</button>
+            <button autoFocus onClick={() => closePrompt.decide("cancel")}>Cancel</button>
+          </div>
+        </div>
+      </div>}
       {historyOpen ? (
         <HistoryDialog
           version={historyVersion}
           onClose={() => setHistoryOpen(false)}
           onOpenSettings={() => setSettingsOpen(true)}
-          onOpenQuery={(database, sql) => openTab(activeTab?.connectionId ?? connections[0]?.id ?? null, database, sql)}
+          onOpenQuery={entry => {
+            const matches = connections.filter(c => !c.offline && c.engine === entry.engine &&
+              c.host + ":" + c.port === entry.server && c.username === entry.account &&
+              c.databases.includes(entry.databaseName));
+            const connection = matches.length === 1 ? matches[0] : null;
+            openTab(connection?.id ?? null, entry.databaseName, entry.sql);
+            setHistoryOpen(false);
+            if (!connection) showNotice("Select a connection before running. Original: " + entry.server + " / " + entry.databaseName);
+          }}
           onExport={(format, detail: HistoryDetail) => void exportSets(format, detail.resultSets, "history")}
           onClear={() => void clearSavedHistory()}
           onRollback={(detail) => rollbackSaved(detail)}
         />
       ) : null}
+      {restorePreview && <div className="overlay front" onKeyDown={e => {
+        if (e.key === "Escape") { e.stopPropagation(); restorePreview.decide(false); }
+      }}>
+        <div role="alertdialog" aria-label="Review restore" className="dialog" style={{ width: "min(960px, 92vw)" }}>
+          <div className="dialog-title">Restore rows &middot; {restorePreview.target}</div>
+          <div className="dialog-body" style={{ maxHeight: "65vh", overflow: "auto", userSelect: "text" }}>
+            <p>Restoring replaces current values, including newer edits. Compare both sets before confirming.</p>
+            {restorePreview.detail.backups.filter(b => !b.rolledBack).reverse().map((backup, i) =>
+              <details key={i} open>
+                <summary>{backup.tableName} / {backup.rowCount} rows</summary>
+                <pre>{JSON.stringify(backup.columns)}{"\n"}Current:{"\n"}{restorePreview.current[i]?.rows.map(row => JSON.stringify(row)).join("\n") || "No rows"}
+                  {"\n"}Restore to:{"\n"}{backup.rows.map(row => JSON.stringify(row)).join("\n")}</pre>
+              </details>)}
+          </div>
+          <div className="dialog-actions">
+            <button autoFocus onClick={() => restorePreview.decide(false)}>Cancel</button>
+            <button className="danger" onClick={() => restorePreview.decide(true)}>Restore reviewed rows</button>
+          </div>
+        </div>
+      </div>}
       {settingsOpen ? (
-        <SettingsDialog
+        <SettingsDialog connections={connections}
           onClose={() => setSettingsOpen(false)}
           onSaved={(message) => {
             setHistoryVersion((value) => value + 1);
@@ -2486,12 +2590,8 @@ function EnvironmentTag({ connection }: { connection?: Connection }) {
   </small>;
 }
 
-<<<<<<< HEAD
 function targetAvailable(tab: QueryTab, connection?: Connection | null) {
   return !!connection && !connection.offline && (!tab.database || connection.databases.includes(tab.database));
 }
 
 const connectionFailure = /connection (?:lost|(?:is )?closed|reset|refused|aborted|timed out)|broken (?:pipe|connection)|server (?:closed the connection|has gone away)|network is unreachable|not connected|communication link failure|unexpected eof|10051|10053|10054|10060|10061|10065/i;
-=======
-const connectionFailure = /connection (?:lost|(?:is )?closed|reset|refused)|broken pipe|server closed the connection|network is unreachable|10054|10061/i;
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0

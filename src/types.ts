@@ -40,10 +40,7 @@ export type ConnectPayload = {
 };
 
 export type Connection = {
-<<<<<<< HEAD
   profileId?: string;
-=======
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
   environment?: Environment;
   readOnly?: boolean;
   offline?: boolean;
@@ -105,6 +102,10 @@ export type ScriptResult = {
 };
 
 export type HistoryQuery = {
+  account: string | null;
+  favorite: boolean;
+  fetched: number | null;
+  affected: number | null;
   id: number;
   createdAt: string;
   engine: string;
@@ -157,6 +158,12 @@ export type AskReply = {
 };
 
 export type QueryTab = {
+  transaction?: { id: string; started: number };
+  changingTransaction?: boolean;
+  cancelling?: boolean;
+  operationId?: string;
+  resultTarget?: string;
+  fullResults?: ResultSet[];
   savedSql: string | null;
   filePath?: string;
   previousTarget?: string;

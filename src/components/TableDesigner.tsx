@@ -29,7 +29,7 @@ import {
   type RelationDraft,
 } from "../sql/tableDesign";
 import { hasPrimaryMod, isLetterKey } from "../keyboard";
-import { errorText, type DbObject, type EngineKind } from "../types";
+import { errorText, quoteIdent, type DbObject, type EngineKind } from "../types";
 import { DeleteColumnIcon, DeleteIcon, InsertColumnIcon, InsertIcon, LinkIcon, SaveIcon, TableIcon, UniqueIcon } from "./Icons";
 
 type Row = ColumnDraft & { key: string };
@@ -55,10 +55,13 @@ export function TableDesigner(props: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
+  const [reload, setReload] = useState(0);
+  const [needsReload, setNeedsReload] = useState(false);
+  const [steps, setSteps] = useState<string[]>([]);
   const dragRef = useRef<{ key: string; pointerId: number; startY: number; moved: boolean } | null>(null);
   const dropRef = useRef<{ key: string; after: boolean } | null>(null);
   const [dropTarget, setDropTarget] = useState<{ key: string; after: boolean } | null>(null);
-  const [preview, setPreview] = useState<{ sql: string; decide: (apply: boolean) => void } | null>(null);
+  const [preview, setPreview] = useState<{ changes: string[]; risky: boolean; sql: string; decide: (apply: boolean) => void } | null>(null);
   const [naming, setNaming] = useState(false);
   const [schema, setSchema] = useState(props.schema);
   const [tableName, setTableName] = useState(props.name);
@@ -158,6 +161,7 @@ export function TableDesigner(props: {
         setRelationId(loadedRelations[0]?.key ?? "");
         setSelected(next[0]?.key ?? "");
         setError(catalogError);
+        if (!catalogError) setNeedsReload(false);
       } catch (reason) {
         if (!cancel) setError(errorText(reason));
       }
@@ -165,7 +169,7 @@ export function TableDesigner(props: {
     return () => {
       cancel = true;
     };
-  }, [props.connectionId, props.database, props.engine, props.name, props.schema]);
+  }, [props.connectionId, props.database, props.engine, props.name, props.schema, reload]);
 
   useEffect(() => {
     if (!props.connectionId || !props.database) return;
@@ -369,8 +373,33 @@ export function TableDesigner(props: {
     setPreviousRelations(relations.map((item) => ({ ...relationDraft(item), originalName: item.name.trim() })));
   }
 
+  async function reloadAfterFailure() {
+    if (busy || !window.confirm("Reload the server definition? This discards unsaved designer edits.")) return;
+    setBusy(true);
+    try {
+      const objects = await listObjects(props.connectionId, props.database);
+      const targetSchema = props.engine === "mysql" ? props.database : schema.trim();
+      const found = objects.find(o => o.kind === "table" && o.name === tableName.trim() &&
+        (props.engine === "mysql" || o.schema === targetSchema)) ||
+        objects.find(o => o.kind === "table" && o.name === props.name &&
+          (props.engine === "mysql" || o.schema === props.schema));
+      if (!found) {
+        if (props.name) throw new Error("Table not found. Check the schema before retrying.");
+        setNeedsReload(false);
+        setError("Table not found on server. Review the draft before retrying.");
+        return;
+      }
+      setNaming(false);
+      if (found.name !== props.name || (props.engine !== "mysql" && found.schema !== props.schema)) {
+        props.onSaved(props.engine === "mysql" ? props.database : found.schema, found.name);
+      }
+      setReload(n => n + 1);
+    } catch (reason) { setError(errorText(reason)); }
+    finally { setBusy(false); }
+  }
+
   async function save(force: boolean) {
-    if (saving.current) return;
+    if (saving.current || needsReload) return;
     const columns = rows.filter((row) => row.name.trim());
     if (!columns.length) {
       setError("Add at least one column.");
@@ -397,6 +426,8 @@ export function TableDesigner(props: {
       return;
     }
     saving.current = true;
+    let applying = false;
+    setSteps([]);
     setBusy(true);
     setError("");
     try {
@@ -438,24 +469,55 @@ export function TableDesigner(props: {
           ...change.statements,
           ...(change.mysqlOrder ? ["-- MySQL will then reorder columns using the updated server definition: " + change.mysqlOrder.join(", ")] : []),
         ].join("\n\n");
+        const changes = [
+          ...previous.filter(old => !columns.some(c => c.originalName === old.name)).map(c => "Remove: " + c.name),
+          ...columns.flatMap(c => {
+            const old = previous.find(p => p.name === c.originalName);
+            if (!old) return ["Add: " + c.name];
+            return JSON.stringify(draftOf(c)) !== JSON.stringify(old) ? ["Edit: " + old.name + " -> " + c.name] : [];
+          }),
+          ...(JSON.stringify(relations.map(relationDraft)) !== JSON.stringify(previousRelations) ? ["Relationships: review foreign key changes"] : []),
+          ...(JSON.stringify(indexes.map(indexDraft)) !== JSON.stringify(previousIndexes) ? ["Edit: indexes"] : []),
+        ];
+        const risky = /\b(DROP|TRUNCATE|DELETE)\b/i.test(sql) || columns.some(c =>
+          previous.some(p => p.name === c.originalName && (p.dataType !== c.dataType ||
+            (c.length > 0 && (p.length < 0 || p.length > c.length)) || p.precision > c.precision || p.scale > c.scale)));
         const approved = await new Promise<boolean>(resolve => {
-          setPreview({ sql, decide: apply => { setPreview(null); resolve(apply); } });
+          setPreview({ sql, changes, risky, decide: apply => { setPreview(null); resolve(apply); } });
         });
         if (!approved) return;
       }
-      if (change.statements.length) await runStatements(props.connectionId, props.database, change.statements);
-      if (change.mysqlOrder) {
-        // Read after applying edits so MODIFY preserves the server's complete
-        // definition, including defaults, collation and generated expressions.
-        const target = `\`${schemaName.replace(/`/g, "``")}\`.\`${name.replace(/`/g, "``")}\``;
-        const definition = await readCatalog(props.connectionId, props.database, `SHOW CREATE TABLE ${target}`);
-        const sql = reorderMysqlColumns(schemaName, name, change.mysqlOrder, definition[0]?.[1] ?? "");
-        await runStatements(props.connectionId, props.database, [sql]);
-      }
+      const pending = [...change.statements, ...(change.mysqlOrder ? ["Reorder MySQL columns"] : [])];
+      const completed: string[] = [];
+      const apply = async (statement: () => Promise<string>) => {
+        applying = true;
+        const label = pending.shift()!;
+        setSteps([...completed, "Running: " + label, ...pending.map(s => "Pending: " + s)]);
+        try {
+          const sql = await statement();
+          const response = await executeSql(props.connectionId, props.database, sql, 20);
+          const failure = response.messages.find(m => m.level === "error" || m.level === "warn");
+          if (failure) throw new Error(failure.text);
+          completed.push("Applied: " + label);
+          setSteps([...completed, ...pending.map(s => "Pending: " + s)]);
+        } catch (reason) {
+          setSteps([...completed, "Failed or unconfirmed: " + label, ...pending.map(s => "Not run: " + s)]);
+          throw reason;
+        }
+      };
+      for (const statement of change.statements) await apply(async () => statement);
+      const order = change.mysqlOrder;
+      if (order) await apply(async () => {
+        const quote = (part: string) => quoteIdent("mysql", part);
+        const definition = await readCatalog(props.connectionId, props.database,
+          "SHOW CREATE TABLE " + quote(schemaName) + "." + quote(name));
+        return reorderMysqlColumns(schemaName, name, order, definition[0]?.[1] ?? "");
+      });
       rememberSaved(columns);
       setNaming(false);
       props.onSaved(schemaName, name);
     } catch (reason) {
+      if (applying) { setNeedsReload(true); setNaming(false); }
       setError(errorText(reason));
     } finally {
       saving.current = false;
@@ -519,7 +581,7 @@ export function TableDesigner(props: {
             />
           </label>
         )}
-        <button type="button" className="diagram-go" title="Save (Ctrl+S)" disabled={busy} onClick={() => void save(false)}>
+        <button type="button" className="diagram-go" title="Save (Ctrl+S)" disabled={busy || needsReload} onClick={() => void save(false)}>
           <SaveIcon />
           <span>{busy ? "Saving..." : "Save"}</span>
         </button>
@@ -913,6 +975,11 @@ export function TableDesigner(props: {
         <span>{current?.name ? `${current.name} · ${formatColumnType(current)}` : "Enter a column name in the last row to add a column."}</span>
         <span>Drag row selectors to reorder · Ctrl+S to save</span>
       </div>
+      {steps.length > 0 && <details open={needsReload} style={{ maxHeight: 150, overflow: "auto", flexShrink: 0 }}>
+        <summary>{steps.filter(s => s.startsWith("Applied:")).length} / {steps.length} steps applied</summary>
+        <pre style={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{steps.join("\n")}</pre>
+      </details>}
+      {needsReload && <button disabled={busy} onClick={() => void reloadAfterFailure()}>Reload server definition before retrying</button>}
       {error ? <p className="dialog-error td-save-error" role="alert">{error}</p> : null}
       </div>
 
@@ -922,9 +989,12 @@ export function TableDesigner(props: {
           if (event.key === "Escape") { event.stopPropagation(); preview.decide(false); }
         }}>
           <div className="dialog" role="dialog" aria-modal="true" aria-label="Review SQL" style={{ width: "min(760px, 90vw)" }}>
-            <div className="dialog-title">Review SQL &middot; {props.database} / {tableName}</div>
+            <div className="dialog-title">Review SQL &middot; {props.database} / {schema}.{tableName}</div>
             <div className="dialog-body">
-              <p>Changes may affect existing data and may not be reversible.</p>
+              {preview.changes.map((change, index) => <div key={index} style={{ color:
+                change.startsWith("Add") ? "#218844" : change.startsWith("Remove") ? "#d44848" :
+                change.startsWith("Relationships") ? "#3282cc" : "#c47812" }}>{change}</div>)}
+              {preview.risky && <p role="alert" className="dialog-error">Potential data loss: rebuild, removal or narrowing conversion. Verify backups before applying.</p>}
               <pre style={{ maxHeight: "50vh", overflow: "auto", userSelect: "text" }}>{preview.sql}</pre>
             </div>
             <div className="dialog-actions">
@@ -1064,14 +1134,6 @@ function pkList(columns: Array<Pick<ColumnDraft, "name" | "primaryKey">>): strin
     .filter((column) => column.primaryKey)
     .map((column) => column.name.toLowerCase())
     .join("\0");
-}
-
-async function runStatements(connectionId: string, database: string, statements: string[]) {
-  for (const statement of statements) {
-    const response = await executeSql(connectionId, database, statement, 20);
-    const failed = response.messages.find((message) => message.level === "error");
-    if (failed) throw new Error(failed.text);
-  }
 }
 
 async function readCatalog(connectionId: string, database: string, sql: string): Promise<Array<Array<string | null>>> {

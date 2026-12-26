@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const STORE_ROW_LIMIT: usize = 5_000;
+pub const STORE_ROW_LIMIT: usize = HARD_ROW_LIMIT;
 pub const HARD_ROW_LIMIT: usize = 20_000;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

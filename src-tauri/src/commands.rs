@@ -81,40 +81,28 @@ async fn connection_credentials(app: AppHandle, mut payload: ConnectPayload) -> 
 }
 
 // Return only diagnostic categories, never driver text containing user input.
-<<<<<<< HEAD
 const DATABASE_UNAVAILABLE: &str = "Database unavailable. Check its name and access permissions.";
 
-=======
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
 fn test_connection_error(reason: &str) -> &'static str {
     let message = reason.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| message.contains(word));
     if has(&["timeout", "timed out", "10060"]) {
         "Connection timed out. Check the network and firewall."
     } else if has(&["unknown database", "cannot open database", "3d000", "1049"]) {
-<<<<<<< HEAD
         DATABASE_UNAVAILABLE
     } else if has(&["login failed", "authentication failed", "access denied", "18456", "1045", "28p01", "28000"]) {
-=======
-        "Database unavailable. Check its name and access permissions."
-    } else if has(&["login failed", "authentication failed", "access denied", "18456", "1045"]) {
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
         "Authentication failed. Check the login and authentication method."
     } else if has(&["certificate", "tls", "ssl"]) {
         "Secure connection failed. Check the certificate and encryption settings."
     } else if has(&["refused", "10061", "111)"]) {
         "Connection refused. Check the port and database service."
-<<<<<<< HEAD
     } else if has(&["network is unreachable", "network unreachable", "10051", "10065", "no route to host", "failed to lookup", "11001"]) {
         "Network unavailable. Check the hostname, DNS and network connection."
-=======
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
     } else {
         "Cannot reach or connect to the server. Check the host, network and connection settings."
     }
 }
 
-<<<<<<< HEAD
 async fn open_connection(creds: &Credentials) -> Result<crate::db::EngineConn, String> {
     tokio::time::timeout(std::time::Duration::from_secs(25), crate::db::open(creds))
         .await
@@ -126,18 +114,6 @@ async fn open_connection(creds: &Credentials) -> Result<crate::db::EngineConn, S
 pub async fn test_connection(app: AppHandle, payload: ConnectPayload) -> Result<(), String> {
     let creds = connection_credentials(app, payload).await?;
     open_connection(&creds).await.map(drop)
-=======
-#[tauri::command]
-pub async fn test_connection(app: AppHandle, payload: ConnectPayload) -> Result<(), String> {
-    let creds = connection_credentials(app, payload).await?;
-    // No registration in DbState, profile writes or history entries.
-    let conn = tokio::time::timeout(std::time::Duration::from_secs(25), crate::db::open(&creds))
-        .await
-        .map_err(|_| "Connection timed out. Check the network and firewall.")?
-        .map_err(|error| test_connection_error(&error))?;
-    drop(conn);
-    Ok(())
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
 }
 
 #[cfg(test)]
@@ -147,11 +123,8 @@ fn test_connection_diagnostics() {
         ("Login failed for user secret", "Authentication"),
         ("Access denied for user secret", "Authentication"),
         ("Connection refused secret", "Connection refused"),
-<<<<<<< HEAD
         ("os error 10051 secret", "Network unavailable"),
         ("28P01 secret", "Authentication"),
-=======
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
         ("Connection timed out secret", "Connection timed out"),
         ("TLS certificate secret", "Secure connection"),
         ("unknown database secret", "Database unavailable"),
@@ -178,14 +151,9 @@ pub async fn connect(
     let port = creds.port;
     let database = creds.database.clone();
     let username = creds.username.clone();
-<<<<<<< HEAD
     let mut conn = match open_connection(&creds).await {
-=======
-    let mut conn = match crate::db::open(&creds).await {
->>>>>>> ecb9b8245b8e6328f03fc642d45a5bfe77bcb0f0
         Ok(conn) => conn,
         Err(error) => {
-            let error = test_connection_error(&error).to_string();
             history.note(
                 "error",
                 "connect",
@@ -249,6 +217,9 @@ pub async fn disconnect(
     state: State<'_, DbState>,
     connection_id: String,
 ) -> Result<(), String> {
+    if state.transactions.lock().await.values().any(|t| t.owner == connection_id) {
+        return Err("Commit or roll back open transactions before disconnecting.".into());
+    }
     let removed = state.sessions.lock().await.remove(&connection_id);
     if let Some(session) = removed {
         let creds = &session.creds;
@@ -687,7 +658,80 @@ mod tests {
 }
 
 #[tauri::command]
+pub async fn begin_manual(state: State<'_, DbState>, connection_id: String, database: String) -> Result<String, String> {
+    let parent = session(&state, &connection_id).await?;
+    if parent.read_only { return Err("Manual transactions are unavailable in read-only mode.".into()); }
+    let mut creds = parent.creds.clone();
+    if !database.trim().is_empty() {
+        creds.database = database.clone();
+    }
+    let mut conn = open_connection(&creds).await?;
+    let response = crate::db::execute_on(&mut conn, &creds, &database,
+        crate::db::backup::begin_sql(creds.engine), 1, true).await?;
+    check_response(&response)?;
+    let cancel = crate::db::capture_pinned_cancel(&mut conn, &creds, &database).await.ok();
+    let id = Uuid::new_v4().to_string();
+    let mut transactions = state.transactions.lock().await;
+    if !state.sessions.lock().await.contains_key(&connection_id) {
+        return Err("Connection closed while starting the transaction.".into());
+    }
+    transactions.insert(id.clone(), Arc::new(crate::state::ManualTransaction {
+        owner: connection_id, database, cancel, pending: Mutex::new(Vec::new()), failed: AtomicBool::new(false),
+        session: Session { creds, conn: Mutex::new(conn), read_only: false,
+            active_cancel: StdMutex::new(None), cancelled: AtomicBool::new(false) },
+    }));
+    Ok(id)
+}
+
+fn check_response(response: &QueryResponse) -> Result<(), String> {
+    if let Some(error) = response.messages.iter().find(|m| m.level == "error") {
+        return Err(error.text.clone());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn finish_manual(state: State<'_, DbState>, history: State<'_, HistoryDb>, id: String, commit: bool) -> Result<(), String> {
+    let tx = state.transactions.lock().await.get(&id).cloned().ok_or("Transaction no longer exists.")?;
+    let mut conn = tx.session.conn.try_lock().map_err(|_| "Wait for execution to finish.")?;
+    if commit && tx.failed.load(Ordering::SeqCst) {
+        return Err("Transaction failed. Roll back before continuing.".into());
+    }
+    let creds = &tx.session.creds;
+    let sql = if commit { crate::db::backup::commit_sql(creds.engine) } else { crate::db::backup::rollback_sql(creds.engine) };
+    let result = crate::db::execute_on(&mut conn, creds, &tx.database, sql, 1, false).await;
+    let outcome = result.as_ref().map_err(Clone::clone).and_then(check_response);
+    if commit {
+        if let Err(error) = &outcome {
+            tx.failed.store(true, Ordering::SeqCst);
+            return Err(format!("Commit not confirmed. Verify server state. {error}"));
+        }
+    }
+    *conn = crate::db::EngineConn::Closed;
+    state.transactions.lock().await.remove(&id);
+    outcome.map_err(|e| format!("Session discarded. Rollback not confirmed: {e}"))?;
+    history.note("info", "transaction", &format!("{} on {}:{}", if commit { "Commit" } else { "Rollback" }, creds.host, tx.database));
+    if commit {
+        let pending = tx.pending.lock().await;
+        let saved = history.with_conn(|db| {
+            let local = db.unchecked_transaction().map_err(|e| e.to_string())?;
+            for (query_id, backups) in pending.iter() {
+                if local.query_row("SELECT EXISTS(SELECT 1 FROM queries WHERE id=?1)", [query_id], |r| r.get::<_, bool>(0))
+                    .map_err(|e| e.to_string())? {
+                    history::insert_backups(&local, *query_id, backups)?;
+                }
+            }
+            local.commit().map_err(|e| e.to_string())
+        });
+        if let Err(error) = saved { return Err(format!("Transaction committed but local backup failed: {error}")); }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn execute_sql(
+    transaction_id: Option<String>,
+    operation_id: Option<String>,
     history: State<'_, HistoryDb>,
     state: State<'_, DbState>,
     connection_id: String,
@@ -725,8 +769,45 @@ pub async fn execute_sql(
     };
     let creds = session.creds.clone();
     let started = Instant::now();
+    if let Some(id) = transaction_id {
+        let tx = state.transactions.lock().await.get(&id).cloned().ok_or("Transaction no longer exists.")?;
+        if tx.owner != connection_id || tx.database != database { return Err("Transaction target is locked.".into()); }
+        crate::db::backup::check_manual_sql(creds.engine, &sql)?;
+        let mut conn = tx.session.conn.try_lock().map_err(|_| "Transaction is busy.")?;
+        if tx.failed.load(Ordering::SeqCst) { return Err("Roll back the failed transaction first.".into()); }
+        *tx.session.active_cancel.lock().unwrap_or_else(|e| e.into_inner()) = tx.cancel.clone().map(|cancel| (operation_id, cancel));
+        let mut backups = Vec::new();
+        let result = async {
+            for plan in &plans {
+                backups.push(crate::db::capture_backup(&mut conn, &creds, database, plan, true).await?);
+            }
+            if tx.session.cancelled.load(Ordering::SeqCst) { return Err("Query cancelled.".into()); }
+            let response = crate::db::execute_on(&mut conn, &creds, database, &sql, max_rows.unwrap_or(5000) as usize, false).await?;
+            check_response(&response)?;
+            if matches!(*conn, crate::db::EngineConn::Closed) {
+                return Err("Transaction connection lost. Verify server state before retrying.".into());
+            }
+            Ok(response)
+        }.await;
+        let result = finish_cancel(&tx.session, &mut conn, result);
+        if result.is_err() { tx.failed.store(true, Ordering::SeqCst); }
+        if let Ok(mut response) = result {
+            response.elapsed_ms = started.elapsed().as_millis();
+            response.messages.push(QueryMessage::info("Manual transaction: changes are pending until commit."));
+            if let Some(id) = remember(&history, &creds, database, &sql, response.elapsed_ms, Ok(&response), &[]) {
+                if !backups.is_empty() {
+                    tx.pending.lock().await.push((id, history_backups(&backups)));
+                }
+            } else if !backups.is_empty() {
+                tx.failed.store(true, Ordering::SeqCst);
+                return Err("Cannot record recovery data. Roll back this transaction.".into());
+            }
+            return Ok(response);
+        }
+        return finish_query(&history, &creds, result, database, &sql, started, &[]);
+    }
     let mut conn = session.conn.lock().await;
-    arm_cancel(&session, &mut conn, database).await;
+    arm_cancel(&session, &mut conn, database, operation_id).await;
     let result = execute_sql_locked(
         &history,
         &creds,
@@ -893,19 +974,26 @@ async fn execute_sql_locked(
 
 #[tauri::command]
 pub async fn cancel_sql(
+    operation_id: Option<String>,
     state: State<'_, DbState>,
     connection_id: String,
 ) -> Result<(), String> {
-    let session = session(&state, &connection_id).await?;
-    let cancel = session
-        .active_cancel
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .take();
-    let Some(cancel) = cancel else {
-        return Err("Nothing is running to cancel.".into());
+    let tx = state.transactions.lock().await.get(&connection_id).cloned();
+    let parent;
+    let session = if let Some(tx) = &tx {
+        &tx.session
+    } else {
+        parent = session(&state, &connection_id).await?;
+        &*parent
     };
-    session.cancelled.store(true, Ordering::SeqCst);
+    let cancel = {
+        let mut slot = session.active_cancel.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(slot.as_ref(), Some((id, _)) if *id == operation_id) {
+            return Err("This operation is not currently cancellable.".into());
+        }
+        session.cancelled.store(true, Ordering::SeqCst);
+        slot.take().unwrap().1
+    };
     crate::db::cancel_query(cancel, &session.creds).await
 }
 
@@ -974,6 +1062,7 @@ fn blocked_write(
 
 #[tauri::command]
 pub async fn rollback_history(
+    reviewed: Option<Vec<crate::model::ResultSet>>,
     history: State<'_, HistoryDb>,
     state: State<'_, DbState>,
     connection_id: String,
@@ -989,6 +1078,9 @@ pub async fn rollback_history(
     }
     let creds = session.creds.clone();
     let server = format!("{}:{}", creds.host, creds.port);
+    if detail.query.account.as_deref() != Some(creds.username.as_str()) {
+        return Err("The original account could not be verified. Select the original login.".into());
+    }
     if server != detail.query.server || history::engine_label(creds.engine) != detail.query.engine {
         return Err(format!(
             "Connect to {} ({}) before rolling back this change.",
@@ -1014,25 +1106,56 @@ pub async fn rollback_history(
             overriding_system: item.overriding_system,
         })
         .collect::<Vec<_>>();
-    let statements = crate::db::backup::restore_statements(creds.engine, &images);
+    if images.is_empty() { return Err("The backup expired or was already restored.".into()); }
     let database = detail.query.database_name.clone();
-    let mut conn = session.conn.lock().await;
-    if let Err(error) = crate::db::execute_on(
-        &mut conn,
-        &creds,
-        &database,
-        crate::db::backup::begin_restore_sql(creds.engine),
-        1,
-        true,
-    )
-    .await
-    {
-        return Err(format!("Could not start the rollback. {error}"));
+    let mut conn = open_connection(&creds).await?;
+    let mut current = Vec::new();
+    let lock = reviewed.is_some();
+    if lock {
+        let response = crate::db::execute_on(
+            &mut conn,
+            &creds,
+            &database,
+            crate::db::backup::begin_restore_sql(creds.engine),
+            1,
+            true,
+        )
+        .await
+        .map_err(|error| format!("Could not start the restore. {error}"))?;
+        check_response(&response)?;
     }
+    for image in &images {
+        let mut set = crate::model::ResultSet { columns: image.columns.clone(), rows: Vec::new(), rows_affected: 0, truncated: false };
+        for sql in crate::db::backup::review_sql(creds.engine, image, lock)? {
+            let response = crate::db::execute_on(&mut conn, &creds, &database, &sql, 101, !lock).await?;
+            check_response(&response)?;
+            let grid = response.result_sets.into_iter().find(|s| !s.columns.is_empty());
+            if let Some(grid) = grid {
+                if grid.truncated || grid.columns != image.columns { return Err("Table structure changed. Restore stopped.".into()); }
+                set.rows.extend(grid.rows);
+            }
+        }
+        let expected = if image.kind == crate::db::backup::WriteKind::Delete { 0 } else { image.rows.len() };
+        if set.rows.len() != expected {
+            return Err(format!("Restore conflict in {}: rows were removed or keys reused.", image.table_sql));
+        }
+        set.rows_affected = set.rows.len() as u64;
+        current.push(set);
+    }
+    let Some(reviewed) = reviewed else {
+        return Ok(QueryResponse { result_sets: current, messages: vec![], elapsed_ms: 0 });
+    };
+    if reviewed.len() != current.len() || reviewed.iter().zip(&current).any(|(a,b)| a.columns != b.columns || a.rows != b.rows) {
+        return Err("Rows changed after preview. Review the current values again.".into());
+    }
+    if history.with_conn(|conn| history::load_pending_backups(conn, id))?.len() != images.len() {
+        return Err("The backup expired or was already restored.".into());
+    }
+    let statements = crate::db::backup::restore_statements(creds.engine, &images);
     let script = statements.join(";\n");
     if !script.trim().is_empty() {
         if let Err(error) =
-            crate::db::execute_on(&mut conn, &creds, &database, &script, 1, false).await
+            crate::db::execute_on(&mut conn, &creds, &database, &script, 1, false).await.and_then(|response| check_response(&response))
         {
             let _ = crate::db::execute_on(
                 &mut conn,
@@ -1044,7 +1167,7 @@ pub async fn rollback_history(
             )
             .await;
             return Err(format!(
-                "Rollback failed and the database was left unchanged. {error}"
+                "Restore failed. Verify the database state before retrying. {error}"
             ));
         }
     }
@@ -1057,6 +1180,7 @@ pub async fn rollback_history(
         false,
     )
     .await
+    .and_then(|response| check_response(&response))
     {
         let _ = crate::db::execute_on(
             &mut conn,
@@ -1067,7 +1191,7 @@ pub async fn rollback_history(
             false,
         )
         .await;
-        return Err(format!("Rollback did not commit. {error}"));
+        return Err(format!("Restore commit not confirmed. Verify server state before retrying. {error}"));
     }
     history.with_conn(|conn| history::mark_rolled_back(conn, id))?;
     let rows: usize = images.iter().map(|image| image.rows.len()).sum();
@@ -1087,6 +1211,7 @@ pub async fn rollback_history(
 
 #[tauri::command]
 pub async fn parse_sql(
+    operation_id: Option<String>,
     state: State<'_, DbState>,
     connection_id: String,
     database: String,
@@ -1103,7 +1228,7 @@ pub async fn parse_sql(
     let started = Instant::now();
     let database = database.trim();
     let mut conn = session.conn.lock().await;
-    arm_cancel(&session, &mut conn, database).await;
+    arm_cancel(&session, &mut conn, database, operation_id).await;
     let result = async {
         let mut response = crate::db::parse(&mut conn, &creds, database, &sql).await?;
         response.elapsed_ms = started.elapsed().as_millis();
@@ -1151,17 +1276,8 @@ pub async fn delete_profile(app: AppHandle, id: String) -> Result<(), String> {
     profile_task(move || profiles::delete(&app, &id)).await
 }
 
-fn remember(
-    history: &HistoryDb,
-    creds: &Credentials,
-    database: &str,
-    sql: &str,
-    elapsed_ms: u128,
-    outcome: Result<&QueryResponse, &str>,
-    backups: &[crate::db::backup::RowBackup],
-) {
-    let server = format!("{}:{}", creds.host, creds.port);
-    let stored = backups
+fn history_backups(backups: &[crate::db::backup::RowBackup]) -> Vec<history::NewBackup> {
+    backups
         .iter()
         .map(|backup| history::NewBackup {
             statement_index: backup.statement_index as i64,
@@ -1177,7 +1293,20 @@ fn remember(
             identity_insert: backup.identity_insert,
             overriding_system: backup.overriding_system,
         })
-        .collect::<Vec<_>>();
+        .collect::<Vec<_>>()
+}
+
+fn remember(
+    history: &HistoryDb,
+    creds: &Credentials,
+    database: &str,
+    sql: &str,
+    elapsed_ms: u128,
+    outcome: Result<&QueryResponse, &str>,
+    backups: &[crate::db::backup::RowBackup],
+) -> Option<i64> {
+    let server = format!("{}:{}", creds.host, creds.port);
+    let stored = history_backups(backups);
     match outcome {
         Ok(response) => {
             let failed = response
@@ -1199,6 +1328,7 @@ fn remember(
             let record = QueryRecord {
                 engine: creds.engine,
                 server: &server,
+                account: &creds.username,
                 database,
                 sql,
                 elapsed_ms,
@@ -1213,20 +1343,17 @@ fn remember(
                 messages: &response.messages,
                 sets: &response.result_sets,
             };
-            if stored.is_empty() {
-                history.remember(record);
-            } else {
-                history.remember_with(record, &stored);
-            }
+            history.remember_with(record, &stored)
         }
         Err(error) => {
             let messages = vec![QueryMessage {
                 level: "error".into(),
                 text: error.to_string(),
             }];
-            history.remember(QueryRecord {
+            history.remember_with(QueryRecord {
                 engine: creds.engine,
                 server: &server,
+                account: &creds.username,
                 database,
                 sql,
                 elapsed_ms,
@@ -1234,22 +1361,44 @@ fn remember(
                 error,
                 messages: &messages,
                 sets: &[],
-            });
+            }, &[])
         }
     }
 }
 
 #[tauri::command]
+pub async fn history_result_policy(
+    history: State<'_, HistoryDb>, state: State<'_, DbState>, connection_id: String, enabled: Option<bool>,
+) -> Result<bool, String> {
+    let s = session(&state, &connection_id).await?;
+    let c = &s.creds;
+    history.with_conn(|conn| history::result_policy(conn, history::engine_label(c.engine),
+        &format!("{}:{}", c.host, c.port), &c.username, enabled))
+}
+
+#[tauri::command]
+pub fn favorite_history(history: State<'_, HistoryDb>, id: i64, favorite: bool) -> Result<(), String> {
+    history.with_conn(|conn| {
+        let changed = conn.execute("UPDATE queries SET favorite=?1 WHERE id=?2", rusqlite::params![favorite, id])
+            .map_err(|e| e.to_string())?;
+        if changed == 0 { return Err("History entry no longer exists.".into()); }
+        Ok(())
+    })
+}
+
+#[tauri::command]
 pub fn list_history(
+    filters: Option<history::HistoryFilter>,
     history: State<'_, HistoryDb>,
     needle: Option<String>,
     limit: Option<u32>,
 ) -> Result<Vec<history::HistoryQuery>, String> {
     history.with_conn(|conn| {
-        history::list_queries(
+        history::search_queries(
             conn,
             needle.as_deref().unwrap_or(""),
             limit.unwrap_or(200) as i64,
+            filters.unwrap_or_default(),
         )
     })
 }
@@ -1263,13 +1412,25 @@ pub fn get_history(
 }
 
 #[tauri::command]
-pub fn delete_history(history: State<'_, HistoryDb>, id: i64) -> Result<(), String> {
-    history.with_conn(|conn| history::delete_query(conn, id))
+pub fn history_deletion_counts(
+    history: State<'_, HistoryDb>,
+    id: Option<i64>,
+) -> Result<[i64; 4], String> {
+    history.with_conn(|conn| history::deletion_counts(conn, id))
 }
 
 #[tauri::command]
-pub fn clear_history(history: State<'_, HistoryDb>) -> Result<(), String> {
-    history.with_conn(history::clear_all)
+pub fn delete_history(
+    history: State<'_, HistoryDb>,
+    id: i64,
+    expected: Option<[i64; 4]>,
+) -> Result<(), String> {
+    history.with_conn(|conn| history::delete_confirmed(conn, Some(id), expected))
+}
+
+#[tauri::command]
+pub fn clear_history(history: State<'_, HistoryDb>, expected: Option<[i64; 4]>) -> Result<(), String> {
+    history.with_conn(|conn| history::delete_confirmed(conn, None, expected))
 }
 
 #[tauri::command]
@@ -1360,11 +1521,11 @@ async fn session(state: &DbState, id: &str) -> Result<Arc<Session>, String> {
         .ok_or_else(|| "This connection is closed. Connect to the server again.".to_string())
 }
 
-async fn arm_cancel(session: &Session, conn: &mut crate::db::EngineConn, database: &str) {
+async fn arm_cancel(session: &Session, conn: &mut crate::db::EngineConn, database: &str, operation_id: Option<String>) {
     session.cancelled.store(false, Ordering::SeqCst);
     if let Ok(cancel) = crate::db::capture_cancel(conn, &session.creds, database).await {
         if let Ok(mut slot) = session.active_cancel.lock() {
-            *slot = Some(cancel);
+            *slot = Some((operation_id, cancel));
         }
     }
 }
@@ -1381,7 +1542,10 @@ fn finish_cancel(
         if matches!(conn, crate::db::EngineConn::Mssql(_)) {
             *conn = crate::db::EngineConn::Closed;
         }
-        return Err("Query was cancelled.".into());
+        return match result {
+            Ok(response) => Ok(response),
+            Err(error) => Err(format!("Cancellation requested. Verify server state. {error}")),
+        };
     }
     result
 }
