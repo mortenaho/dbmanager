@@ -422,6 +422,7 @@ pub struct ScriptOptions {
     pub include_dependencies: bool,
     pub include_foreign_keys: bool,
     pub drop_mode: String,
+    pub extras: Vec<String>,
     pub include_tables: bool,
     pub include_views: bool,
     pub include_procedures: bool,
@@ -439,6 +440,7 @@ impl ScriptOptions {
             include_dependencies: false,
             include_foreign_keys: true,
             drop_mode: String::new(),
+            extras: Vec::new(),
             include_tables: true,
             include_views: include_create,
             include_procedures: include_create,
@@ -537,6 +539,21 @@ pub async fn generate_script(
         let objects = list_objects(conn, creds, database).await?;
         let mut selected: Vec<DbObject> = objects.iter()
             .filter(|object| options.allows_object(object)).cloned().collect();
+        if matches!(options.drop_mode.as_str(), "alter" | "upsert") {
+            let EngineConn::Mssql(client) = conn else { return Err("SQL Server modules only.".into()); };
+            if selected.is_empty() || selected.iter().any(|o| !matches!(o.kind.as_str(), "view" | "function" | "procedure"))
+                || options.include_database || options.include_data || options.include_schemas {
+                return Err("Choose only SQL Server views, functions or procedures.".into());
+            }
+            let upsert = options.drop_mode == "upsert";
+            if upsert { mssql::check_upsert(client).await?; }
+            for object in selected {
+                let body = mssql::script_routine(client, database, &object.schema, &object.name).await?;
+                sql.push_str(&mssql::module_definition(&body, upsert)?);
+                sql.push_str("\nGO\n");
+            }
+            return Ok(ScriptResult { sql, warnings });
+        }
         if !matches!(options.drop_mode.as_str(), "" | "drop" | "recreate") {
             return Err("Unsupported script operation.".into());
         }
@@ -682,6 +699,14 @@ pub async fn generate_script(
             warnings.extend(bundle.warnings.clone());
         }
         if options.include_create {
+            if !options.extras.is_empty() {
+                let EngineConn::Mssql(client) = conn else { return Err("Optional metadata requires SQL Server.".into()); };
+                for object in tables.iter().chain(views.iter()).chain(routines.iter()) {
+                    if object.kind == "table" && options.extras.iter().any(|x| x == "Indexes") {
+                        sql.push_str(&mssql::script_metadata(client, &object.schema, &object.name, "Indexes").await?);
+                    }
+                }
+            }
             if options.include_foreign_keys {
                 sql.push_str(&foreign_key_sql(creds.engine, &tables, foreign_keys));
             }
@@ -698,6 +723,14 @@ pub async fn generate_script(
                             "-- skipped {}.{}: {error}\n\n",
                             object.schema, object.name
                         ));
+                    }
+                }
+            }
+            if let EngineConn::Mssql(client) = conn {
+                for section in ["Permissions", "Extended Properties"] {
+                    if !options.extras.iter().any(|x| x == section) { continue; }
+                    for object in tables.iter().chain(views.iter()).chain(routines.iter()) {
+                        sql.push_str(&mssql::script_metadata(client, &object.schema, &object.name, section).await?);
                     }
                 }
             }
@@ -1413,4 +1446,31 @@ fn postgres_db<'a>(creds: &'a Credentials, database: &'a str) -> &'a str {
     } else {
         "postgres"
     }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance with empty qa_source and qa_target databases"]
+async fn script_postgres_roundtrip() {
+    let creds = Credentials {
+        engine: EngineKind::Postgres, host: "127.0.0.1".into(),
+        port: std::env::var("DBMANAGER_QA_PORT").unwrap().parse().unwrap(),
+        username: "qa".into(), password: String::new(), windows_auth: false,
+        database: "qa_source".into(), trust_cert: false, encrypt: false, ssl: false,
+    };
+    let source = postgres::connect(&creds, "qa_source").await.unwrap();
+    let target = postgres::connect(&creds, "qa_target").await.unwrap();
+    source.batch_execute("CREATE TABLE parent (id integer PRIMARY KEY);
+        CREATE TABLE child (id integer PRIMARY KEY, parent_id integer REFERENCES parent(id), note text);
+        INSERT INTO parent VALUES (1); INSERT INTO child VALUES (2,1,'O''Brien');").await.unwrap();
+    let mut conn = EngineConn::Postgres(HashMap::from([("qa_source".into(), source)]));
+    let mut options = ScriptOptions::basic(true, true);
+    options.include_database = false;
+    options.include_dependencies = true;
+    options.selected = Some(vec![("public".into(), "child".into(), "table".into())]);
+    let result = generate_script(&mut conn, &creds, "qa_source", "", "", "database", options).await.unwrap();
+    target.batch_execute(&result.sql).await.unwrap();
+    let row = target.query_one("SELECT note FROM child JOIN parent ON parent.id=child.parent_id", &[]).await.unwrap();
+    assert_eq!(row.get::<_, String>(0), "O'Brien");
+    assert_eq!(target.execute("INSERT INTO child VALUES (3,99,NULL)", &[]).await.unwrap_err().code(),
+        Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION));
 }

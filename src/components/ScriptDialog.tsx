@@ -17,6 +17,7 @@ export type ScriptGenerateOptions = {
   includeDependencies: boolean;
   includeForeignKeys: boolean;
   dropMode: string;
+  extras: string[];
   includeData: boolean;
   includeDatabase: boolean;
   includeSchemas: boolean;
@@ -51,6 +52,7 @@ function defaults(preset: ScriptPreset, object: DbObject | null): ScriptGenerate
     includeDependencies: false,
     includeForeignKeys: true,
     dropMode: "",
+    extras: [],
     includeCreate: preset !== "insert",
     includeData: backup || preset === "insert" || preset === "both",
     // Always offer recreate-on-empty-server statements by default.
@@ -228,6 +230,7 @@ export function ScriptDialog({
     try {
       const result = await generateScript(connectionId, database, "", database, "database", options.includeCreate, options.includeData, {
         ...options, selected: options.includeCreate ? scripted : scripted.filter(o => o.kind === "table"),
+        extras: options.includeCreate && !moduleMode && options.dropMode !== "drop" ? options.extras : [],
         includeDependencies: !options.dropMode && options.includeDependencies,
         includeDatabase: !options.dropMode && options.includeCreate && options.includeDatabase,
         includeSchemas: !options.dropMode && options.includeCreate && supportsSchemas && options.includeSchemas,
@@ -283,6 +286,8 @@ export function ScriptDialog({
     [objects, options, schemaFilter, supportsSchemas],
   );
 
+  const moduleMode = options.dropMode === "alter" || options.dropMode === "upsert";
+  const canAlter = engine === "mssql" && scripted.every(o => ["view", "function", "procedure"].includes(o.kind));
   const canDrop = scripted.every(o => o.kind === "table" || o.kind === "view");
 
   function toggleCollapsed(id: string) {
@@ -434,17 +439,20 @@ export function ScriptDialog({
         {step === 2 && <div className="dialog-body">
           <label>Operation <select value={options.dropMode} onChange={e => patch({ dropMode: e.target.value, includeCreate: true, includeData: false })}>
             <option value="">CREATE</option>
+            <option value="alter" disabled={!canAlter}>ALTER</option>
+            <option value="upsert" disabled={!canAlter}>CREATE OR ALTER</option>
             <option value="drop" disabled={!canDrop}>DROP</option>
             <option value="recreate" disabled={!canDrop}>DROP AND CREATE</option>
           </select></label>
           {!canDrop && <p>DROP is available only for tables and views. Routine signatures are not available.</p>}
-          {options.dropMode && <p role="alert">Destructive SQL. Only explicitly selected objects will be dropped. Nothing runs automatically.</p>}
-          <label>Script contents <select disabled={options.dropMode === "drop"} value={options.includeCreate ? options.includeData ? "both" : "schema" : "data"}
+          {!canAlter && <p>ALTER modes require SQL Server views, procedures or functions only.</p>}
+          {options.dropMode && !moduleMode && <p role="alert">Destructive SQL. Only explicitly selected objects will be dropped. Nothing runs automatically.</p>}
+          <label>Script contents <select disabled={moduleMode || options.dropMode === "drop"} value={options.includeCreate ? options.includeData ? "both" : "schema" : "data"}
             onChange={e => patch({ includeCreate: e.target.value !== "data", includeData: e.target.value !== "schema" })}>
             <option value="schema">Schema only</option><option value="data" disabled={!!options.dropMode}>Data only</option><option value="both">Schema and data</option>
           </select></label>
           {options.includeData && !scripted.some(o => o.kind === "table") && <p>Select at least one table for data.</p>}
-          {options.dropMode !== "drop" && <p>Data uses INSERT for tables only. ALTER and CREATE OR ALTER require a supported object definition and server version; these modes are unavailable.</p>}
+          {options.dropMode !== "drop" && <p>Data uses INSERT for tables only. CREATE OR ALTER requires SQL Server 2016 SP1 or later.</p>}
         </div>}
         {step === 3 && <div className="dialog-body">
           {options.includeCreate && !options.dropMode && <div className="script-toolbar">
@@ -457,7 +465,13 @@ export function ScriptDialog({
           {!options.includeCreate && <p>Data only: the destination tables must already exist.</p>}
           {!options.dropMode && <label><input type="checkbox" disabled={busy} checked={options.includeDependencies} onChange={e => patch({ includeDependencies: e.target.checked })} /> Include dependencies (referenced tables)</label>}
           {options.includeCreate && options.dropMode !== "drop" && <label><input type="checkbox" disabled={busy || engine === "mysql"} checked={engine === "mysql" || options.includeForeignKeys} onChange={e => patch({ includeForeignKeys: e.target.checked })} /> Foreign keys {engine === "mysql" ? "(included in MySQL table definitions)" : ""}</label>}
-          <p>Indexes, permissions and extended properties cannot be scripted separately. Review dependencies before executing.</p>
+          {options.includeCreate && !moduleMode && options.dropMode !== "drop" && (engine === "mssql" ? <>
+            {["Indexes", "Permissions", "Extended Properties"].map(name => <label key={name}>
+              <input type="checkbox" disabled={busy} checked={options.extras.includes(name)}
+                onChange={e => patch({ extras: e.target.checked ? [...options.extras, name] : options.extras.filter(x => x !== name) })} /> {name}
+            </label>)}
+            <p>Rowstore indexes, explicit object permissions and text properties only. Destination principals must exist.</p>
+          </> : <p>Separate indexes, permissions and extended properties are supported only for SQL Server.</p>)}
           {busy && <p role="status">Generating preview for {scripted.length} objects… <progress /></p>}
         </div>}
         {preview && step >= 4 && <>
@@ -480,7 +494,7 @@ export function ScriptDialog({
           {step > 0 && <button disabled={busy} onClick={() => { setStep(step - 1); setError(""); }}>Back</button>}
           {busy && step === 3 && <button onClick={stopPreview}>Stop preview</button>}
           {step < 5 && <button autoFocus className="default" disabled={busy || loading || (step === 0 ? !objects.length : !scripted.length)
-            || (step >= 2 && !!options.dropMode && !canDrop)
+            || (step >= 2 && !!options.dropMode && !(moduleMode ? canAlter : canDrop))
             || (step >= 2 && options.includeData && !scripted.some(o => o.kind === "table"))} onClick={() => void next()}>
             {step === 3 ? "Preview SQL" : "Next"}
           </button>}
@@ -635,7 +649,7 @@ function scriptSummary(count: number, options: ScriptGenerateOptions, supportsSc
   const parts = [
     !options.dropMode && options.includeCreate && options.includeDatabase ? "database" : "",
     !options.dropMode && options.includeCreate && supportsSchemas && options.includeSchemas ? "schemas" : "",
-    options.dropMode === "drop" ? "DROP" : options.dropMode === "recreate" ? "DROP AND CREATE" : options.includeCreate ? "structure" : "",
+    options.dropMode === "alter" ? "ALTER" : options.dropMode === "upsert" ? "CREATE OR ALTER" : options.dropMode === "drop" ? "DROP" : options.dropMode === "recreate" ? "DROP AND CREATE" : options.includeCreate ? "structure" : "",
     options.includeData ? "data" : "",
   ].filter(Boolean);
   const objects = count === 1 ? "1 object" : `${count} objects`;

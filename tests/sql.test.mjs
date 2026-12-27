@@ -21,6 +21,33 @@ function load(path) {
 }
 const { buildSqlSuggestions, completionDatabases, emptyCatalog, SQL_SNIPPETS, sqlFunctions } = load(resolve(root, "src/sql/complete.ts"));
 const { buildTableStatements } = load(resolve(root, "src/sql/tableDesign.ts"));
+const { migration, migrationSql } = load(resolve(root, "src/sql/migration.ts"));
+
+test("diagram migration resolves renames and excludes destructive statements by default", () => {
+  const table = { schema: "sales", name: "items", columns: [{ name: "price", type: "bigint", notNull: true, pk: false }] };
+  const model = { tables: [table], refs: [], errors: [] };
+  const live = new Map([[table, ["cost", "legacy"].map(name => ({ name, dataType: "int", nullable: true, primaryKey: false }))]]);
+  for (const engine of ["postgres", "mssql", "mysql"]) {
+    const { pending } = migration(model, engine, live, {});
+    assert.equal(pending.length, 1);
+    const plan = migration(model, engine, live, { [pending[0].id]: "rename:cost" });
+    const sql = migrationSql(plan);
+    assert.match(sql, engine === "mssql" ? /sp_rename/ : /RENAME COLUMN/);
+    assert.match(sql, engine === "mysql" ? /MODIFY COLUMN/ : /ALTER COLUMN/);
+    assert.doesNotMatch(sql, /DROP COLUMN|CREATE TABLE/);
+    assert.match(migrationSql(plan, true), /DROP COLUMN .*legacy/);
+  }
+});
+
+test("diagram migration creates new tables before references without recreating existing parents", () => {
+  const parent = { schema: "public", name: "parent", columns: [{ name: "id", type: "int", pk: true }] };
+  const child = { ...parent, name: "child" };
+  const refs = [{ fromSchema: "public", toSchema: "public", fromTable: "child", toTable: "parent", fromColumn: "id", toColumn: "id", fromEnd: "many", toEnd: "one" }];
+  const live = new Map([[parent, [{ name: "id", dataType: "int", primaryKey: true, nullable: false }]]]);
+  const sql = migrationSql(migration({ tables: [parent, child], refs }, "postgres", live, {}));
+  assert.match(sql, /CREATE TABLE "public"."child"[\s\S]*FOREIGN KEY[\s\S]*REFERENCES "public"."parent"/);
+  assert.equal(sql.match(/CREATE TABLE/g).length, 1);
+});
 const { reorderMysqlColumns } = load(resolve(root, "src/sql/columnOrder.ts"));
 const { collectDrafts, parseDrafts } = load(resolve(root, "src/sql/drafts.ts"));
 const { moveTab, retainedTabs, selectPane, togglePin } = load(resolve(root, "src/sql/tabLayout.ts"));
@@ -367,4 +394,10 @@ test("drop rejects unsupported kinds and ambiguous targets", () => {
   for (const change of [{ kind: "view" }, { schema: "" }, { name: "Quiz\nGO\n" }]) {
     assert.throws(() => dropObjectSql("mssql", "Academy", { ...object, ...change }));
   }
+});
+
+test("DBML note and indexes columns are not metadata blocks", () => {
+  const { parseDbml } = load(resolve(root, "src/sql/dbml.ts"));
+  const model = parseDbml("Table items {\n note text\n indexes integer\n Note: 'description'\n}");
+  assert.deepEqual(model.tables[0].columns.map(c => c.name), ["note", "indexes"]);
 });

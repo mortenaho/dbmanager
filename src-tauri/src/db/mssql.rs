@@ -117,6 +117,88 @@ pub fn routine_update_sql(sql: &str) -> Result<(String, usize), String> {
     Ok((output.join("\nGO\n"), count))
 }
 
+pub fn module_definition(body: &str, upsert: bool) -> Result<String, String> {
+    let (start, mut end) = first_keyword_range(body).ok_or("Missing module definition")?;
+    let words = statement_words(body);
+    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    match words.as_slice() {
+        ["CREATE", "OR", "ALTER", "PROC" | "PROCEDURE" | "FUNCTION" | "VIEW", ..] => {
+            for _ in 0..2 {
+                end += first_keyword_range(&body[end..]).ok_or("Invalid module header")?.1;
+            }
+        }
+        ["CREATE" | "ALTER", "PROC" | "PROCEDURE" | "FUNCTION" | "VIEW", ..] => {}
+        _ => return Err("Unsupported module definition.".into()),
+    }
+    let verb = if upsert { "CREATE OR ALTER" } else { "ALTER" };
+    Ok(format!("{}{verb}{}", &body[..start], &body[end..]))
+}
+
+#[test]
+fn script_module_modes() {
+    let text = "-- CREATE\nCREATE OR ALTER VIEW [dbo].[v] AS SELECT 'CREATE' AS x";
+    assert_eq!(module_definition(text, false).unwrap(), "-- CREATE\nALTER VIEW [dbo].[v] AS SELECT 'CREATE' AS x");
+    assert_eq!(module_definition(text, true).unwrap(), text);
+    assert!(module_definition("CREATE TABLE t(id int)", true).is_err());
+}
+
+pub async fn check_upsert(client: &mut MssqlClient) -> Result<(), String> {
+    let rows = query_rows(client, "SELECT 1 WHERE SERVERPROPERTY('EngineEdition') IN (5,8)
+        OR CAST(SERVERPROPERTY('ProductMajorVersion') AS int)>13
+        OR (CAST(SERVERPROPERTY('ProductMajorVersion') AS int)=13
+        AND CAST(PARSENAME(CONVERT(varchar(50),SERVERPROPERTY('ProductVersion')),2) AS int)>=4001)", &[]).await?;
+    if rows.is_empty() { return Err("CREATE OR ALTER requires SQL Server 2016 SP1 or later.".into()); }
+    Ok(())
+}
+
+pub async fn script_metadata(client: &mut MssqlClient, schema: &str, name: &str, section: &str) -> Result<String, String> {
+    let query = match section {
+        "Indexes" => r#"
+          SELECT N'CREATE '+CASE WHEN i.is_unique=1 THEN N'UNIQUE ' ELSE N'' END+i.type_desc+
+            N' INDEX '+QUOTENAME(i.name)+N' ON '+@obj+N' ('+
+            STUFF((SELECT N', '+QUOTENAME(c.name)+CASE WHEN k.is_descending_key=1 THEN N' DESC' ELSE N' ASC' END
+              FROM sys.index_columns k JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+              WHERE k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal>0
+              ORDER BY k.key_ordinal FOR XML PATH(''),TYPE).value('.','nvarchar(max)'),1,2,N'')+N')'+
+            COALESCE(N' INCLUDE ('+STUFF((SELECT N', '+QUOTENAME(c.name)
+              FROM sys.index_columns k JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id
+              WHERE k.object_id=i.object_id AND k.index_id=i.index_id AND k.is_included_column=1
+              ORDER BY k.index_column_id FOR XML PATH(''),TYPE).value('.','nvarchar(max)'),1,2,N'')+N')',N'')+
+            CASE WHEN i.has_filter=1 THEN N' WHERE '+i.filter_definition ELSE N'' END+N';'
+          FROM sys.indexes i WHERE i.object_id=@id AND i.type IN (1,2) AND i.is_primary_key=0
+            AND i.is_hypothetical=0 AND i.is_disabled=0 ORDER BY i.index_id"#,
+        "Permissions" => r#"
+          SELECT N'IF DATABASE_PRINCIPAL_ID(N'''+REPLACE(p.name,'''','''''')+N''') IS NULL THROW 50001, ''Missing destination principal'', 1; '+
+            CASE WHEN d.state='D' THEN N'DENY ' ELSE N'GRANT ' END+d.permission_name+N' ON OBJECT::'+@obj+
+            N' TO '+QUOTENAME(p.name)+CASE WHEN d.state='W' THEN N' WITH GRANT OPTION' ELSE N'' END+N';'
+          FROM sys.database_permissions d JOIN sys.database_principals p ON p.principal_id=d.grantee_principal_id
+          WHERE d.class=1 AND d.major_id=@id AND d.minor_id=0 AND d.state IN ('G','W','D')"#,
+        "Extended Properties" => r#"
+          SELECT CAST(N'EXEC sys.sp_addextendedproperty @name=N''' AS nvarchar(max))+REPLACE(e.name,'''','''''')+
+            N''', @value=N'''+REPLACE(CONVERT(nvarchar(max),e.value),'''','''''')+
+            N''', @level0type=N''SCHEMA'', @level0name=N'''+REPLACE(@P1,'''','''''')+
+            N''', @level1type=N'''+CASE WHEN o.type='U' THEN 'TABLE' WHEN o.type='V' THEN 'VIEW'
+            WHEN o.type='P' THEN 'PROCEDURE' ELSE 'FUNCTION' END+N''', @level1name=N'''+REPLACE(@P2,'''','''''')+N''''+
+            CASE WHEN e.minor_id=0 THEN N'' ELSE N', @level2type=N''COLUMN'', @level2name=N'''+
+            REPLACE(COL_NAME(@id,e.minor_id),'''','''''')+N'''' END+N';'
+          FROM sys.extended_properties e JOIN sys.objects o ON o.object_id=e.major_id
+          WHERE e.class=1 AND e.major_id=@id AND SQL_VARIANT_PROPERTY(e.value,'BaseType') IN ('varchar','nvarchar','char','nchar')"#,
+        _ => return Err("Unknown metadata section.".into()),
+    };
+    let sql = format!("DECLARE @obj nvarchar(517)=QUOTENAME(@P1)+N'.'+QUOTENAME(@P2);
+        DECLARE @id int=OBJECT_ID(@obj);
+        IF @id IS NULL OR ISNULL(HAS_PERMS_BY_NAME(@obj,'OBJECT','VIEW DEFINITION'),0)=0
+        THROW 50000, 'VIEW DEFINITION required for scripting', 1;
+        {query}");
+    let rows = query_rows(client, &sql, &[&schema, &name]).await?;
+    let mut output = String::new();
+    for row in rows {
+        output.push_str(&cell(&row, 0).ok_or("Incomplete metadata; check permissions.")?);
+        output.push_str("\nGO\n");
+    }
+    Ok(output)
+}
+
 fn first_keyword_range(sql: &str) -> Option<(usize, usize)> {
     let mut offset = 0;
     loop {

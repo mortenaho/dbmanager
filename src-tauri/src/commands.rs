@@ -433,6 +433,7 @@ pub async fn generate_script(
     include_dependencies: Option<bool>,
     include_foreign_keys: Option<bool>,
     drop_mode: Option<String>,
+    extras: Option<Vec<String>>,
     include_tables: Option<bool>,
     include_views: Option<bool>,
     include_procedures: Option<bool>,
@@ -445,6 +446,7 @@ pub async fn generate_script(
     let mut options = crate::db::ScriptOptions::basic(include_create, include_data);
     options.include_dependencies = include_dependencies.unwrap_or(false);
     options.include_foreign_keys = include_foreign_keys.unwrap_or(true);
+    options.extras = extras.unwrap_or_default();
     options.drop_mode = drop_mode.unwrap_or_default();
     if let Some(value) = include_database {
         options.include_database = value;

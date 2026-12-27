@@ -16,7 +16,8 @@ import {
 } from "../sql/dbml";
 import { dbmlHints, registerDbmlEditor, type DbmlHint } from "../sql/dbmlEditor";
 import { dbmlEditorTheme, type ColorScheme } from "../theme";
-import { errorText, type EngineKind } from "../types";
+import { errorText, type Connection, type EngineKind } from "../types";
+import { MigrationDialog } from "./MigrationDialog";
 
 const hintKey = { tab: 2, enter: 3, escape: 9, space: 10, up: 16, down: 18, ctrl: 2048 };
 import {
@@ -55,6 +56,8 @@ const MARGIN = 32;
 const STUB = 22;
 
 export function DiagramDesigner(props: {
+  connections: Connection[];
+  onSaveMigration: (name: string, sql: string) => Promise<"saved" | "cancelled">;
   dbml: string;
   engine: EngineKind;
   theme?: ColorScheme;
@@ -73,6 +76,7 @@ export function DiagramDesigner(props: {
   const [busy, setBusy] = useState(false);
   const [editorWidth, setEditorWidth] = useState(360);
   const [zoom, setZoom] = useState(1);
+  const [compare, setCompare] = useState(false);
   const [map, setMap] = useState(false);
   const [focus, setFocus] = useState("");
   const [related, setRelated] = useState(false);
@@ -317,7 +321,11 @@ export function DiagramDesigner(props: {
 
   return (
     <div className="diagram-designer">
+      {compare && <MigrationDialog key={props.engine + props.dbml} model={model} engine={props.engine}
+        connections={props.connections} save={props.onSaveMigration} close={() => setCompare(false)} />}
       <div className="diagram-bar">
+        <button className="diagram-tool" disabled={busy || !model.tables.length || !!model.errors.length}
+          onClick={() => setCompare(true)}>Compare with Database</button>
         <span className="diagram-title">Database Design</span>
         <span className="diagram-count" title={fileName}>
           {fileName}
@@ -486,7 +494,7 @@ export function DiagramDesigner(props: {
           <div className="diagram-sheet" style={{ width: bounds.w, height: bounds.h, transform: "scale(" + zoom + ")", transformOrigin: "top left" }}>
             <svg className="diagram-lines" width={bounds.w} height={bounds.h}>
               {lines.map((line) => (
-                <g key={line.key} style={{ display: isolate && !line.ends.includes(focus) ? "none" : undefined, opacity: selected && !line.ends.includes(focus) ? 0.3 : 1 }}>
+                <g key={line.key} style={{ pointerEvents: "visibleStroke", display: isolate && !line.ends.includes(focus) ? "none" : undefined, opacity: selected && !line.ends.includes(focus) ? 0.3 : 1 }}>
                   <title>{line.title}</title>
                   <path d={line.d} />
                   {line.marks.map((mark) => (
@@ -531,6 +539,7 @@ export function DiagramDesigner(props: {
             {placed.filter(p => !isolate || connected.has(p.key)).map(p => <rect key={p.key} x={p.pos.x} y={p.pos.y} width={CARD_W} height={cardHeight(p.table)} fill={schemaColor(p.table.schema)} />)}
             <rect x={view.x} y={view.y} width={Math.min(bounds.w, view.w)} height={Math.min(bounds.h, view.h)} fill="#4080ff33" stroke="var(--studio-link)" vectorEffect="non-scaling-stroke" strokeWidth="2" />
           </svg>}
+          {selected && <div style={{ position: "absolute", bottom: 36, left: 8, maxHeight: "24%", overflow: "auto", background: "var(--panel)", padding: 5 }}>{lines.filter(l => l.ends.includes(focus)).map(l => <div key={l.key}>{l.title}</div>)}</div>}
           <div className="diagram-legend">
             <LegendRow left="one" right="one" label="One to one" />
             <LegendRow left="one" right="many" label="One to many" />
@@ -627,7 +636,9 @@ function relationshipLines(placed: Placed[], refs: DbmlRef[]): RelLine[] {
     const toBox = boxes.find((box) => box.key === to.key);
     if (!fromBox || !toBox) continue;
     const sides = from.key === to.key ? { fromSide: "right" as Side, toSide: "right" as Side } : chooseSides(fromBox, toBox);
-    drafts.push({ ref, from, to, fromRow, toRow, ...sides });
+    const column = from.table.columns[fromRow];
+    const unique = column.unique || (column.pk && from.table.columns.filter(c => c.pk).length === 1);
+    drafts.push({ ref: unique && ref.toEnd === "one" ? { ...ref, fromEnd: "one" } : ref, from, to, fromRow, toRow, ...sides });
   }
   const fromSlots = slotOf(drafts.map((draft) => ({ id: draft, port: `${draft.from.key}:${draft.fromSide}`, at: draft.fromRow })));
   const toSlots = slotOf(drafts.map((draft) => ({ id: draft, port: `${draft.to.key}:${draft.toSide}`, at: draft.toRow })));
@@ -648,7 +659,9 @@ function relationshipLines(placed: Placed[], refs: DbmlRef[]): RelLine[] {
       fromBox.key === toBox.key
         ? selfLoop(fromBox, fromAnchor, toAnchor, lanes.get(draft) ?? 0)
         : routePoints(fromAnchor, draft.fromSide, toAnchor, draft.toSide, lanes.get(draft) ?? 0, obstacles);
-    const title = relationTitle(draft.ref.fromEnd, draft.ref.toEnd);
+    const fk = draft.from.table.columns[draft.fromRow];
+    const optional = draft.ref.toEnd === "one" && !fk.pk && !fk.notNull;
+    const title = relationTitle(draft.ref.fromEnd, draft.ref.toEnd) + (draft.ref.toEnd === "many" ? " · optionality unknown" : optional ? " · optional" : " · required");
     let right = 0;
     let bottom = 0;
     for (const point of points) {
@@ -666,7 +679,7 @@ function relationshipLines(placed: Placed[], refs: DbmlRef[]): RelLine[] {
     ].filter((mark) => keepOnce(seenMarks, mark.d));
     const labels = [
       { key: "from", ...fromLabel, text: draft.ref.fromEnd === "one" ? "1" : "N" },
-      { key: "to", ...toLabel, text: draft.ref.toEnd === "one" ? "1" : "N" },
+      { key: "to", ...toLabel, text: optional ? "0..1" : draft.ref.toEnd === "one" ? "1" : "N" },
     ].filter((label) => keepOnce(seenLabels, `${n(label.x)}:${n(label.y)}:${label.text}`));
     return { key, ends: [draft.from.key, draft.to.key], title: key + " · " + title, d: toPath(points), marks, labels, right, bottom };
   });

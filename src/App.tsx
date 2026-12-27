@@ -2262,6 +2262,8 @@ export default function App() {
               ))}
               {activeTableDesign ? null : designOpen && designActive ? (
                 <DiagramDesigner
+                  connections={connections}
+                  onSaveMigration={saveSqlFile}
                   dbml={designDbml}
                   engine={designEngine}
                   theme={theme}
