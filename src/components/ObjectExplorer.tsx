@@ -1,3 +1,4 @@
+import { useRowHeight } from "../theme";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ExplorerResults } from "./ExplorerResults";
 import { pinKey, profileKey, qualified, readPins, sameObject, type Location } from "../sql/explorer";
@@ -156,6 +157,7 @@ export function ObjectExplorer({
   onGenerateScript,
   onShowDetails,
 }: Props) {
+  const TREE_ROW = useRowHeight();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState("");
   const [pins, setPins] = useState(readPins);
@@ -376,7 +378,7 @@ export function ObjectExplorer({
     return () => observer.disconnect();
   }, [connections.length]);
 
-  const start = clampTreeStart(rows.length, startIndex, viewport);
+  const start = clampTreeStart(rows.length, startIndex, viewport, TREE_ROW);
   const visibleCount = Math.ceil(viewport / TREE_ROW) + TREE_OVERSCAN * 2;
   const visible = rows.slice(start, start + visibleCount);
 
@@ -717,10 +719,10 @@ export function ObjectExplorer({
   );
 }
 
-const TREE_ROW = 22;
+
 const TREE_OVERSCAN = 10;
 
-function clampTreeStart(rowCount: number, index: number, viewport: number): number {
+function clampTreeStart(rowCount: number, index: number, viewport: number, TREE_ROW: number): number {
   if (rowCount <= 0) return 0;
   const page = Math.max(1, Math.ceil(viewport / TREE_ROW));
   // A short list must start at the top. A stale scroll index otherwise draws
@@ -935,7 +937,7 @@ function TreeRow(props: {
   return (
     <div
       className={`tree-row${item.open ? " open" : ""}${props.selected ? " selected" : ""}${item.tone ? ` ${item.tone}` : ""}`}
-      style={{ paddingLeft: 6 + item.depth * 16 }}
+      data-loading={item.id.startsWith("loading:") || undefined} style={{ paddingLeft: 6 + item.depth * 16 }}
       title={tooltip}
       onPointerDown={event => {
         dragged.current = false;

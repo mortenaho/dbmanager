@@ -260,3 +260,47 @@
 .result-mapping select { max-width: 100%; }
 .history-filters input:not([type=checkbox]) { display: block; width: 135px; }
 .history-filters :is(input, select, button) { color: inherit; background: var(--cffffff); border: 1px solid var(--c7a7a7a); padding: 3px; }
+
+.ssms {
+  --mono: "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  font: var(--ui-size) var(--font);
+}
+.ssms :is(.tree-row, .grid-cell, .grid-gutter, .dialog, .dialog button, .menu-pop button, .context-menu button, .tool, .history-row, .diagram, input, select, textarea):not(.monaco-editor *) {
+  font-size: var(--ui-size);
+}
+.ssms .explorer .tree-row, .ssms .grid-row:not(.head) { height: var(--row-height); }
+.ssms .grid-row:not(.head) > :is(.grid-cell, .grid-gutter) { height: 100%; line-height: calc(var(--row-height) - 6px); }
+.ssms .toolbar .tool, .ssms .dialog-actions button { min-height: var(--button-height); }
+.ssms .toolbar { min-height: calc(var(--button-height) + 6px); }
+.ssms .activity { overflow-y: auto; }
+.ssms .activity button { flex-shrink: 0; }
+.ssms .dialog { max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; }
+.ssms .dialog-actions { flex-wrap: wrap; position: sticky; bottom: 0; background: var(--studio-side); }
+.ssms :is(button, a, select, input):focus-visible { outline: 2px solid var(--studio-link); outline-offset: -2px; }
+.tree-row[data-loading]::after {
+  content: ""; width: 35%; height: 8px; margin-left: 8px; border-radius: 4px;
+  background: linear-gradient(90deg, var(--studio-line), var(--studio-rail), var(--studio-line));
+}
+.ssms .command-palette { align-self: start; margin-top: 6vh; padding: 10px; max-height: 85vh; background: var(--panel); color: var(--text); }
+.command-palette input { width: 100%; padding: 8px; height: auto; }
+.command-palette [role=listbox] { max-height: 65vh; overflow: auto; }
+.command-palette [role=option] { padding: 7px 10px; cursor: pointer; }
+.command-palette [aria-selected=true] { box-shadow: inset 3px 0 var(--studio-link); background: var(--rail-active); }
+.command-palette [role=option]:hover { outline: 1px solid var(--studio-link); outline-offset: -1px; }
+.command-palette [aria-disabled=true] { cursor: not-allowed; }
+.command-palette small { display: block; margin-top: 3px; color: var(--studio-link); }
+.command-palette kbd, .studio-error > button { float: right; }
+.studio-toast, .studio-error {
+  position: fixed; right: 12px; bottom: 32px; z-index: 35; max-width: min(440px, 90vw);
+  background: var(--panel); color: var(--text); padding: 12px; border: 1px solid var(--studio-line);
+  border-left: 4px solid var(--studio-link); box-shadow: 0 3px 14px #0003; overflow-wrap: anywhere;
+}
+.studio-toast { pointer-events: none; }
+.studio-error { border-left-color: #d54b42; user-select: text; min-width: min(300px, 90vw); }
+.studio-error pre { white-space: pre-wrap; max-height: 35vh; overflow: auto; }
+.studio-error summary { cursor: pointer; }
+
+.ssms .toolbar .more-commands { display: none; }
+@media (max-width: 1100px) {
+  .ssms .toolbar .more-commands { display: inline-flex; position: sticky; left: 0; z-index: 1; background: var(--studio-side); }
+}

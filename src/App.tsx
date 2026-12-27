@@ -1,3 +1,4 @@
+import { CommandPalette } from "./components/CommandPalette";
 import { moveTab, retainedTabs, selectPane, togglePin, type Split } from "./sql/tabLayout";
 import { collectDrafts, parseDrafts } from "./sql/drafts";
 import { invoke } from "./loading";
@@ -87,7 +88,7 @@ import {
   setSqlCatalog,
   sqlSnippets,
 } from "./sql/editor";
-import { applyTheme, sqlEditorTheme, storedTheme, type ColorScheme } from "./theme";
+import { RowHeight, applyTheme, sqlEditorTheme, storedTheme, type ColorScheme } from "./theme";
 import { SAMPLE_DBML } from "./sql/dbml";
 import {
   engineLabel,
@@ -177,6 +178,28 @@ export default function App() {
   const [catalogStatus, setCatalogStatus] = useState("");
   const catalogCache = useRef(new Map<string, SqlCatalog>());
   const [explorerReload, setExplorerReload] = useState(0);
+  const [welcomeOpen, setWelcomeOpen] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const [compact, setCompact] = useState(() => { try { return localStorage.getItem("compact") === "true"; } catch { return false; } });
+  const [size, setSize] = useState(() => { try { return Math.min(18, Math.max(12, Number(localStorage.getItem("uiSize")) || 13)); } catch { return 13; } });
+  const rowHeight = compact ? Math.max(22, size + 8) : size + 15;
+  useEffect(() => {
+    try {
+      localStorage.setItem("compact", String(compact));
+      localStorage.setItem("uiSize", String(size));
+    } catch { /* Session-only appearance */ }
+  }, [compact, size]);
+  function openPalette() {
+    previousFocus.current = document.activeElement as HTMLElement;
+    setMenu(null);
+    setPalette(true);
+  }
+  function closePalette() {
+    setPalette(false);
+    previousFocus.current?.focus();
+  }
+  const [failures, setFailures] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const [clock, setClock] = useState(0);
   const [dropActive, setDropActive] = useState(false);
@@ -274,6 +297,7 @@ export default function App() {
         }
         return;
       }
+      if (document.querySelector(".overlay")) return;
       if (event.key === "F1") {
         event.preventDefault();
         setHelpOpen((open) => !open);
@@ -379,7 +403,7 @@ export default function App() {
         void file
           .text()
           .then((contents) => openScriptContentsRef.current(file.name, contents))
-          .catch((reason) => showNotice(errorText(reason)));
+          .catch((reason) => showFailure(errorText(reason)));
       }
     };
     window.addEventListener("dragover", onDragOver);
@@ -525,7 +549,7 @@ export default function App() {
       }
       setAutoDrafts(true);
     } catch {
-      showNotice("Could not restore SQL drafts. Auto save is disabled.");
+      showFailure("Could not restore SQL drafts. Auto save is disabled.");
     }
   }, []);
 
@@ -538,7 +562,7 @@ export default function App() {
       else localStorage.setItem(draftKey, JSON.stringify(collectDrafts(tabs, connections)));
       setAutoDrafts(!autoDrafts);
     } catch {
-      showNotice("Could not update local draft storage.");
+      showFailure("Could not update local draft storage.");
     }
   }
 
@@ -547,7 +571,7 @@ export default function App() {
       localStorage.setItem(draftKey, JSON.stringify(collectDrafts(tabsRef.current, connectionsRef.current)));
       return true;
     } catch {
-      showNotice("Drafts could not be saved. Save your scripts to files.");
+      showFailure("Drafts could not be saved. Save your scripts to files.");
       return false;
     }
   }
@@ -701,7 +725,7 @@ export default function App() {
     } catch (reason) {
       if (tabsRef.current.find(t => t.id === tab.id)?.operationId === tab.operationId) {
         patchTab(tab.id, { cancelling: false });
-        showNotice(errorText(reason));
+        showFailure(errorText(reason));
       }
     }
   }
@@ -724,7 +748,7 @@ export default function App() {
     } catch (reason) {
       const message = errorText(reason);
       if (/Session discarded|Transaction no longer exists|Transaction committed but/.test(message)) patchTab(tab.id, { transaction: undefined });
-      showNotice(message);
+      showFailure(message, tab.id);
     } finally {
       transactionChanges.current.delete(tab.id);
       patchTab(tab.id, { changingTransaction: false });
@@ -889,6 +913,13 @@ export default function App() {
     insertSnippet(editor, snippet);
   }
 
+  const failure = failures[activeTabId ?? "welcome"];
+  function showFailure(text: string, tab = activeTabId) {
+    const safe = text.replace(/(password|pwd|token|secret|authorization|api[_-]?key)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^;,&\n]+)/gi, "$1=[redacted]")
+      .replace(/(\w+:\/\/)[^@\s]+@/g, "$1[redacted]@").replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
+    setFailures(current => ({ ...current, [tab ?? "welcome"]: safe }));
+  }
+
   function showNotice(text: string) {
     setNotice(text);
     window.setTimeout(() => setNotice((current) => (current === text ? "" : current)), 8000);
@@ -921,7 +952,7 @@ export default function App() {
         return pin.schema === target.schema && pin.name === target.name && pin.kind === target.objectKind
           ? { ...pin, name: newName } : pin;
       });
-      try { localStorage.setItem(pinKey, JSON.stringify(pins)); } catch { showNotice("Could not update pins."); }
+      try { localStorage.setItem(pinKey, JSON.stringify(pins)); } catch { showFailure("Could not update pins."); }
     }
     if (target.kind === "database") {
       setConnections((current) =>
@@ -1012,10 +1043,11 @@ export default function App() {
       if (path) await invoke("write_text_file", { path, contents: tab.sql });
       else if (await saveSqlFile(defaultPath, tab.sql) !== "saved") return;
       patchTab(tab.id, { savedSql: tab.sql, filePath: path, title: path?.split(/[/\\]/).pop() || defaultPath });
+      showFailure("", tab.id);
       showNotice("SQL script saved.");
       return true;
     } catch (reason) {
-      showNotice(errorText(reason));
+      showFailure(errorText(reason));
     } finally {
       savingScript.current = false;
     }
@@ -1074,7 +1106,7 @@ export default function App() {
       const name = path.split(/[/\\]/).pop() || "script.sql";
       openScriptContents(name, contents, path);
     } catch (reason) {
-      showNotice(errorText(reason));
+      showFailure(errorText(reason));
     }
   }
   openScriptContentsRef.current = openScriptContents;
@@ -1092,7 +1124,7 @@ export default function App() {
         void file
           .text()
           .then((contents) => openScriptContents(file.name, contents))
-          .catch((reason) => showNotice(errorText(reason)));
+          .catch((reason) => showFailure(errorText(reason)));
       };
       input.click();
       return;
@@ -1197,10 +1229,11 @@ export default function App() {
       } else {
         await saveFile(name, bytes, filter);
       }
+      showFailure("");
       showNotice(count.toLocaleString() + (desktop ? " rows saved to " : " rows prepared for download: ") + path);
       void logEvent("info", "export", "Exported " + count + " rows as " + format.toUpperCase()).catch(() => undefined);
     } catch (reason) {
-      if (!signal.aborted) showNotice("Export failed: " + errorText(reason));
+      if (!signal.aborted) showFailure("Export failed: " + errorText(reason));
     } finally {
       worker?.terminate();
       if (staged) await exportInvoke("export_chunk", {id}).catch(() => undefined);
@@ -1232,7 +1265,7 @@ export default function App() {
       setHistoryVersion((value) => value + 1);
       showNotice("History cleared.");
     } catch (reason) {
-      showNotice(errorText(reason));
+      showFailure(errorText(reason));
     }
   }
 
@@ -1332,7 +1365,7 @@ export default function App() {
         }
       }
     } catch (reason) {
-      showNotice(errorText(reason));
+      showFailure(errorText(reason));
       throw reason;
     } finally {
       scriptingRef.current = false;
@@ -1404,7 +1437,7 @@ export default function App() {
         showNotice("Connected for this session. Profile not saved: " + errorText(reason));
         return;
       }
-      await loadProfiles().then(setRecent).catch(() => showNotice("Could not refresh recent connections."));
+      await loadProfiles().then(setRecent).catch(() => showFailure("Could not refresh recent connections."));
     } finally {
       if (pendingConnect.current === attempt) pendingConnect.current = null;
     }
@@ -1426,7 +1459,7 @@ export default function App() {
         : "Connected. Review the selected database before running.");
     } catch (reason) {
       setConnections(items => items.map(c => c.id === id ? { ...c, offline: true, connectionError: errorText(reason) } : c));
-      showNotice(errorText(reason));
+      showFailure(errorText(reason));
     }
   }
 
@@ -1439,7 +1472,7 @@ export default function App() {
       showNotice("Cancel running queries before disconnecting.");
       return;
     }
-    try { await disconnectServer(id); } catch (reason) { showNotice(errorText(reason)); return; }
+    try { await disconnectServer(id); } catch (reason) { showFailure(errorText(reason)); return; }
     setTabs(items => items.map(t => t.connectionId === id ? { ...t, connectionId: null } : t));
     setDetails(current => current?.connection.id === id ? null : current);
     if (detailsConnection?.id === id) setDetailsActive(false);
@@ -1581,7 +1614,7 @@ export default function App() {
               : (await generateScript(connectionId, database, object.schema, object.name, object.kind, true, false)).sql;
             if (!sql.trim() || !/\b(create|alter)\b/i.test(sql)) throw new Error("No definition available. Check permissions.");
             openTab(connectionId, database, sql, object.schema + "." + object.name + ".sql");
-          } catch (reason) { showNotice(errorText(reason)); }
+          } catch (reason) { showFailure(errorText(reason)); }
         },
       }));
     });
@@ -1608,6 +1641,26 @@ export default function App() {
   const editorLocked = detailsActive || designActive || tableDesignId !== null;
   useEffect(() => {
     const save = (event: KeyboardEvent) => {
+      const modal = Array.from(document.querySelectorAll<HTMLElement>(".overlay")).pop();
+      if (modal) {
+        if (event.key === "Tab") {
+          const controls = Array.from(modal.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]"))
+            .filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length);
+          const first = controls[0], last = controls[controls.length - 1];
+          if (!controls.includes(document.activeElement as HTMLElement) || document.activeElement === (event.shiftKey ? first : last)) {
+            event.preventDefault();
+            (event.shiftKey ? last : first)?.focus();
+          }
+        }
+        if (!modal.contains(event.target as Node) && event.key !== "Escape") event.stopPropagation();
+        return;
+      }
+      if (hasPrimaryMod(event) && event.shiftKey && isLetterKey(event, "p")) {
+        event.preventDefault();
+        event.stopPropagation();
+        openPalette();
+        return;
+      }
       if (!hasPrimaryMod(event) || !isLetterKey(event, "s") || editorLocked || !activeTab || document.querySelector(".overlay")) return;
       event.preventDefault();
       event.stopPropagation();
@@ -1660,9 +1713,40 @@ export default function App() {
 
 
 
+  const welcome = (
+    <div className="welcome" onClick={e => { if ((e.target as HTMLElement).closest("button")) setWelcomeOpen(false); }}>
+      <h1>DB Manager</h1>
+      <div className="welcome-columns">
+        <section>
+          <h2>Start</h2>
+          <button onClick={() => openConnect(null)}><PlugIcon />New connection</button>
+          <button onClick={() => newQuery()}><NewQueryIcon />New query</button>
+          <button onClick={() => void openScriptFile()}><OpenIcon />Open SQL file...</button>
+          <h2>Recent connections</h2>
+          {!recent.length && <p>Choose New connection to connect to a server.</p>}
+          {[...recent].sort((a,b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0)).slice(0, 5).map(profile => (
+            <button key={profile.id} disabled={connectingId !== null} onClick={() => void quickConnect(profile)}>
+              <ConnectIcon />{connectingId === profile.id ? "Connecting..." : profile.name}
+              <small>{profile.pinnedAt ? "Pinned / " : ""}{profile.environment || engineLabel(profile.engine)}</small>
+            </button>
+          ))}
+        </section>
+        <section>
+          <h2>Keyboard shortcuts</h2>
+          <p>Command Palette <kbd>Ctrl+Shift+P</kbd></p>
+          <p>New query <kbd>Ctrl+N</kbd></p>
+          <p>Run query <kbd>F5</kbd></p>
+          <p>Parse query <kbd>Ctrl+F5</kbd></p>
+          <p>Format SQL <kbd>Shift+Alt+F</kbd></p>
+        </section>
+      </div>
+    </div>
+  );
+
   return (
-    <div
+    <RowHeight.Provider value={rowHeight}><div
       className="ssms"
+      style={{ "--row-height": rowHeight + "px", "--ui-size": size + "px", "--button-height": (compact ? size + 11 : size + 17) + "px" } as React.CSSProperties}
       onMouseDown={() => {
         setMenu(null);
         setTabMenu(null);
@@ -1771,6 +1855,10 @@ export default function App() {
               icon: <ExplorerIcon />,
               action: () => setShowExplorer((value) => !value),
             },
+            { label: "Command Palette", hint: "Ctrl+Shift+P", icon: <KeyboardIcon />, action: openPalette },
+            { label: "Compact mode", hint: compact ? "On" : "Off", icon: <ExplorerIcon />, action: () => setCompact(!compact) },
+            { label: "Increase text size", hint: size + "px", icon: <ExplorerIcon />, disabled: size >= 18, action: () => setSize(size + 1) },
+            { label: "Decrease text size", hint: size + "px", icon: <ExplorerIcon />, disabled: size <= 12, action: () => setSize(size - 1) },
             { label: "History", hint: "", icon: <HistoryIcon />, action: () => setHistoryOpen(true) },
             {
               label: "Dark mode",
@@ -1879,6 +1967,8 @@ export default function App() {
 
       <div className="workspace">
         <nav className="activity" aria-label="Activity bar">
+          <button title="Welcome" onClick={() => setWelcomeOpen(true)}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11 12 3l9 8v10h-7v-7h-4v7H3Z" /></svg></button>
+          <button title="New Connection" onClick={() => openConnect(null)}><PlugIcon /></button>
           <button title="Connections" aria-pressed={showExplorer} onClick={() => setShowExplorer(value => !value)}>
             <svg aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>
           </button>
@@ -1942,32 +2032,7 @@ export default function App() {
           {tabs.length === 0 && !details && !designOpen && tableDesigns.length === 0 ? (
             <>
               <div className="doc-tabs"><div className="doc-tab active">Welcome</div></div>
-              <div className="welcome">
-                <h1>DB Manager</h1>
-                <div className="welcome-columns">
-                  <section>
-                    <h2>Start</h2>
-                    <button onClick={() => openConnect(null)}><PlugIcon />New connection</button>
-                    <button onClick={() => newQuery()}><NewQueryIcon />New query</button>
-                    <button onClick={() => void openScriptFile()}><OpenIcon />Open SQL file...</button>
-                    <h2>Recent connections</h2>
-                    {!recent.length && <p>No recent connections</p>}
-                    {[...recent].sort((a,b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0)).slice(0, 5).map(profile => (
-                      <button key={profile.id} disabled={connectingId !== null} onClick={() => void quickConnect(profile)}>
-                        <ConnectIcon />{connectingId === profile.id ? "Connecting..." : profile.name}
-                        <small>{profile.pinnedAt ? "Pinned / " : ""}{profile.environment || engineLabel(profile.engine)}</small>
-                      </button>
-                    ))}
-                  </section>
-                  <section>
-                    <h2>Keyboard shortcuts</h2>
-                    <p>New query <kbd>Ctrl+N</kbd></p>
-                    <p>Run query <kbd>F5</kbd></p>
-                    <p>Parse query <kbd>Ctrl+F5</kbd></p>
-                    <p>Format SQL <kbd>Shift+Alt+F</kbd></p>
-                  </section>
-                </div>
-              </div>
+              {welcome}
             </>
           ) : (
             <>
@@ -2174,6 +2239,7 @@ export default function App() {
               </div>
               {!editorLocked && (
                 <div className="toolbar">
+                  <button className="tool more-commands" title="More commands (Ctrl+Shift+P)" onClick={openPalette}>•••</button>
                   {activeTab?.transaction ? <>
                     <button className="tool" disabled={activeTab.running || activeTab.changingTransaction} onClick={() => void changeTransaction(activeTab, "commit")}>Commit</button>
                     <button className="tool" disabled={activeTab.running || activeTab.changingTransaction} onClick={() => void changeTransaction(activeTab, "rollback")}>Rollback</button>
@@ -2257,7 +2323,7 @@ export default function App() {
                     if (details?.connection.id === doc.connectionId && details.database === doc.database) {
                       void listObjects(doc.connectionId, doc.database).then(objects => {
                         setDetails(current => current === details ? { ...current, objects: objects.filter(o => o.kind === current.folder) } : current);
-                      }).catch(reason => showNotice(errorText(reason)));
+                      }).catch(reason => showFailure(errorText(reason)));
                     }
                   }}
                 />
@@ -2347,8 +2413,8 @@ export default function App() {
                         });
                       }}
                       options={{
-                        fontFamily: "Consolas, Liberation Mono, monospace",
-                        fontSize: 14,
+                        fontFamily: "Cascadia Code, Consolas, Liberation Mono, monospace",
+                        fontSize: size + 1,
                         fontLigatures: true,
                         minimap: { enabled: false },
                         scrollBeyondLastLine: false,
@@ -2661,6 +2727,33 @@ export default function App() {
         />
       ) : null}
       {helpOpen ? <HelpDialog onClose={() => setHelpOpen(false)} /> : null}
+      {notice && <div className="studio-toast" role="status">{notice}</div>}
+      {failure && !editorLocked && <aside className="studio-error" role="alert">
+        <button aria-label="Dismiss error" onClick={() => showFailure("")}>×</button>
+        <details><summary>Operation failed — details</summary><pre>{failure}</pre>
+          <button onClick={() => void navigator.clipboard.writeText(failure)}>Copy details</button>
+        </details>
+      </aside>}
+      {welcomeOpen && <div className="overlay front" onMouseDown={() => setWelcomeOpen(false)}
+        onKeyDown={e => { e.stopPropagation(); if (e.key === "Escape") setWelcomeOpen(false); }}>
+        <section className="dialog" role="dialog" aria-modal="true" aria-label="Welcome" onMouseDown={e => e.stopPropagation()}>
+          <button autoFocus aria-label="Close" onClick={() => setWelcomeOpen(false)}>×</button>
+          {welcome}
+        </section>
+      </div>}
+      {palette && <CommandPalette close={closePalette} commands={[
+        { scope: "File", label: "New Connection", description: "Connect to a database server", run: () => openConnect(null) },
+        { scope: "File", label: "New Query", shortcut: "Ctrl+N", description: "Open a SQL editor", run: () => newQuery() },
+        { scope: "File", label: "Open SQL File", description: "Load a script from disk", run: () => void openScriptFile() },
+        { scope: "File", label: "Save Script", shortcut: "Ctrl+S", description: "Save the active query", reason: editorLocked || !activeTab ? "Open a query first" : undefined, run: () => activeTab && void saveScript(activeTab) },
+        { scope: "Query", label: "Execute", shortcut: "F5", description: "Run the current SQL", reason: editorLocked || !activeTab ? "Open a query first" : activeTab.running ? "Query is running" : !activeConnection || activeConnection.offline ? "Connect to a server first" : undefined, run: () => void runRef.current() },
+        { scope: "View", label: "Query History", description: "Browse previous queries", run: () => setHistoryOpen(true) },
+        { scope: "View", label: "AI Assistant", description: "Toggle assistant panel", run: () => setAskOpen(!askOpen) },
+        { scope: "View", label: "Toggle theme", description: "Switch light and dark modes", run: toggleTheme },
+        { scope: "View", label: "Toggle density", description: "Switch compact and normal spacing", run: () => setCompact(!compact) },
+        { scope: "Help", label: "Shortcuts", shortcut: "F1", description: "Show keyboard shortcuts", run: () => setHelpOpen(true) },
+        { scope: "Help", label: "About", description: "Check for updates", run: () => setAboutOpen(true) },
+      ]} />}
       {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)}
         onHelp={() => { setAboutOpen(false); setHelpOpen(true); }} />}
       {tabMenu ? (
@@ -2706,7 +2799,7 @@ export default function App() {
           </button>
         </div>
       ) : null}
-    </div>
+    </div></RowHeight.Provider>
   );
 }
 

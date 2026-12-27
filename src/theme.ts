@@ -1,3 +1,8 @@
+import { createContext, useContext } from "react";
+
+export const RowHeight = createContext(28);
+export function useRowHeight() { return useContext(RowHeight); }
+
 export type ColorScheme = "light" | "dark";
 
 const KEY = "dbmanager-theme";

@@ -1,3 +1,4 @@
+import { useRowHeight } from "../theme";
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { hasPrimaryMod, isLetterKey } from "../keyboard";
 import type { EngineKind, QueryMessage, ResultSet } from "../types";
@@ -27,7 +28,7 @@ type Selection =
   | { mode: "columns"; anchor: number; cols: number[] };
 type DragKind = "cells" | "rows" | "columns";
 
-const ROW_HEIGHT = 22;
+
 
 export function ResultsPane({
   resultSets,
@@ -148,6 +149,7 @@ function ResultGrid({
   total: number;
   caption?: string;
 }) {
+  const ROW_HEIGHT = useRowHeight();
   const [sort, setSort] = useState<{ col: number; dir: number } | null>(null);
   const [filters, setFilters] = useState<Record<number,string>>({});
   const [showFilters, setShowFilters] = useState(false);
@@ -172,6 +174,8 @@ function ResultGrid({
   const [note, setNote] = useState("");
   const drag = useRef<DragKind | null>(null);
   const pointer = useRef({ x: 0, y: 0 });
+  const rowHeightRef = useRef(ROW_HEIGHT);
+  rowHeightRef.current = ROW_HEIGHT;
   const frozenRef = useRef(frozen);
   frozenRef.current = frozen;
   const widthsRef = useRef(widths);
@@ -204,7 +208,7 @@ function ResultGrid({
       const kind = drag.current;
       const body = bodyRef.current;
       if (!kind || !body) return;
-      const hit = hitBody(body, pointer.current.x, pointer.current.y, widthsRef.current, rowCountRef.current, frozenRef.current);
+      const hit = hitBody(body, pointer.current.x, pointer.current.y, widthsRef.current, rowCountRef.current, frozenRef.current, rowHeightRef.current);
       const col = hit.col < 0 ? 0 : hit.col;
       if (kind === "columns") {
         setSelection((current) => {
@@ -720,10 +724,10 @@ function pickedCells(set: ResultSet, selection: Selection): Picked {
   };
 }
 
-function hitBody(body: HTMLDivElement, clientX: number, clientY: number, widths: number[], rowCount: number, frozen: boolean) {
+function hitBody(body: HTMLDivElement, clientX: number, clientY: number, widths: number[], rowCount: number, frozen: boolean, rowHeight: number) {
   const rect = body.getBoundingClientRect();
   const y = clientY - rect.top + body.scrollTop;
-  const row = clamp(Math.floor(y / ROW_HEIGHT), 0, Math.max(0, rowCount - 1));
+  const row = clamp(Math.floor(y / rowHeight), 0, Math.max(0, rowCount - 1));
   if (frozen && clientX - rect.left < 46 + widths[0]) return { row, col: 0 };
   const x = clientX - rect.left + body.scrollLeft - 46;
   if (x < 0) return { row, col: -1 };

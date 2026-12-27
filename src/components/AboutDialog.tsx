@@ -13,17 +13,18 @@ export function AboutDialog({ onClose, onHelp }: { onClose: () => void; onHelp: 
 
   useEffect(() => {
     const controller = new AbortController();
+    let disposed = false;
     const timeout = window.setTimeout(() => controller.abort(), 6500);
-    void getVersion().then(setVersion).catch(() => setVersion("Unavailable"));
+    void getVersion().then(value => { if (!disposed) setVersion(value); }).catch(() => { if (!disposed) setVersion("Unavailable"); });
     void fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
       signal: controller.signal, credentials: "omit", cache: "no-cache",
     }).then(async response => {
       if (!response.ok) throw new Error();
       const { tag_name } = await response.json();
       if (typeof tag_name !== "string" || !/^v?\d+\.\d+\.\d+$/.test(tag_name)) throw new Error();
-      setLatest(tag_name.replace(/^v/, ""));
-    }).catch(() => setLatest("Unavailable")).finally(() => window.clearTimeout(timeout));
-    return () => { controller.abort(); window.clearTimeout(timeout); };
+      if (!disposed) setLatest(tag_name.replace(/^v/, ""));
+    }).catch(() => { if (!disposed) setLatest("Unavailable"); }).finally(() => window.clearTimeout(timeout));
+    return () => { disposed = true; controller.abort(); window.clearTimeout(timeout); };
   }, []);
 
   const available = /^\d+\.\d+\.\d+$/.test(version) && latest !== "Unavailable" &&
@@ -48,8 +49,8 @@ export function AboutDialog({ onClose, onHelp }: { onClose: () => void; onHelp: 
         </dl>
         <div className="about-update">
           {available ? "Update available" : latest && latest === version && latest !== "Unavailable" ? "You’re up to date" :
-            latest === "Unavailable" ? "Could not check for updates. View releases on GitHub." : "Windows and Linux downloads"}
-          {openFailed && <p role="alert">{latestUrl}</p>}
+            !latest || !version ? "Checking versions..." : /^\d+\.\d+\.\d+$/.test(version) && latest !== "Unavailable" ? "Installed version is newer than the latest release." : "Could not compare versions. View releases on GitHub."}
+          {(openFailed || latest === "Unavailable" || version === "Unavailable") && <p role="alert">{latestUrl}</p>}
         </div>
         <div className="dialog-actions">
           <button onClick={onHelp}><KeyboardIcon />Shortcuts</button>
