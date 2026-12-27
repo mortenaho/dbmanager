@@ -419,6 +419,9 @@ pub struct ScriptOptions {
     pub include_data: bool,
     pub include_database: bool,
     pub include_schemas: bool,
+    pub include_dependencies: bool,
+    pub include_foreign_keys: bool,
+    pub drop_mode: String,
     pub include_tables: bool,
     pub include_views: bool,
     pub include_procedures: bool,
@@ -433,6 +436,9 @@ impl ScriptOptions {
             include_data,
             include_database: include_create,
             include_schemas: include_create,
+            include_dependencies: false,
+            include_foreign_keys: true,
+            drop_mode: String::new(),
             include_tables: true,
             include_views: include_create,
             include_procedures: include_create,
@@ -529,10 +535,66 @@ pub async fn generate_script(
             }
         }
         let objects = list_objects(conn, creds, database).await?;
-        let selected: Vec<DbObject> = objects
-            .into_iter()
-            .filter(|object| options.allows_object(object))
-            .collect();
+        let mut selected: Vec<DbObject> = objects.iter()
+            .filter(|object| options.allows_object(object)).cloned().collect();
+        if !matches!(options.drop_mode.as_str(), "" | "drop" | "recreate") {
+            return Err("Unsupported script operation.".into());
+        }
+        let dropping = !options.drop_mode.is_empty();
+        if dropping && (options.include_dependencies || options.include_database || options.include_schemas
+            || options.selected.as_ref().map_or(true, Vec::is_empty)
+            || selected.iter().any(|o| !matches!(o.kind.as_str(), "table" | "view"))) {
+            return Err("DROP requires explicit tables or views without automatic additions.".into());
+        }
+        if dropping && options.selected.as_ref().map(Vec::len) != Some(selected.len()) {
+            return Err("Object selection changed. Reload the wizard before generating DROP.".into());
+        }
+        let mut foreign_keys = Vec::new();
+        let mut edges = Vec::new();
+        if selected.iter().any(|o| o.kind == "table") {
+            let dependencies = match conn {
+                EngineConn::Mssql(client) => mssql::foreign_keys(client, database).await,
+                EngineConn::Postgres(clients) => {
+                    let client = postgres::ensure(clients, creds, database).await?;
+                    postgres::foreign_keys(client).await
+                }
+                EngineConn::Mysql(client) => {
+                    match mysql::table_dependencies(client, database).await {
+                        Ok(found) => edges = found,
+                        Err(err) if dropping || options.include_dependencies => return Err(err),
+                        Err(err) => warnings.push(format!("Table order unavailable: {err}")),
+                    }
+                    Ok(Vec::new())
+                }
+                EngineConn::Closed => return Err("Connection is closed.".into()),
+            };
+            match dependencies {
+                Ok(keys) => {
+                    edges.extend(keys.iter().map(|k| (
+                        k.schema.clone(), k.table.clone(), k.ref_schema.clone(), k.ref_table.clone(),
+                    )));
+                    foreign_keys = keys;
+                }
+                Err(err) if dropping || options.include_dependencies => return Err(err),
+                Err(err) => warnings.push(format!("Table order unavailable: {err}")),
+            }
+        }
+        if options.include_dependencies {
+            loop {
+                let before = selected.len();
+                for (schema, name, parent_schema, parent_name) in &edges {
+                    let has = |s: &str, n: &str| selected.iter().any(|o| o.kind == "table" && o.schema == s && o.name == n);
+                    if !has(schema, name) || has(parent_schema, parent_name) { continue; }
+                    if let Some(parent) = objects.iter().find(|o| o.kind == "table" && &o.schema == parent_schema && &o.name == parent_name) {
+                        selected.push(parent.clone());
+                        warnings.push(format!("Added dependency: {parent_schema}.{parent_name}"));
+                    } else {
+                        return Err(format!("Missing dependency: {parent_schema}.{parent_name}"));
+                    }
+                }
+                if selected.len() == before { break; }
+            }
+        }
         if options.include_schemas {
             let mut schemas = selected
                 .iter()
@@ -559,13 +621,7 @@ pub async fn generate_script(
             }
         }
         tables = script::order_by_name(tables);
-        if creds.engine == EngineKind::Mysql {
-            if let EngineConn::Mysql(inner) = conn {
-                if let Ok(edges) = mysql::table_dependencies(inner, database).await {
-                    tables = script::order_dependents(tables, &edges);
-                }
-            }
-        }
+        if !edges.is_empty() { tables = script::order_dependents(tables, &edges); }
         views = script::order_by_name(views);
         if creds.engine == EngineKind::Mssql {
             if let EngineConn::Mssql(client) = conn {
@@ -581,6 +637,16 @@ pub async fn generate_script(
                 .then_with(|| left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()))
         });
 
+        if dropping {
+            warnings.push("Destructive SQL: review dependencies and back up the target before execution.".into());
+            for object in views.iter().rev().chain(tables.iter().rev()) {
+                let kind = if object.kind == "view" { "VIEW" } else { "TABLE" };
+                let target = script::qualify(creds.engine, &object.schema, &object.name);
+                sql.push_str(&format!("DROP {kind} {target};\n"));
+                if creds.engine == EngineKind::Mssql { sql.push_str("GO\n"); }
+            }
+            if options.drop_mode == "drop" { return Ok(ScriptResult { sql, warnings }); }
+        }
         let mut bundles = Vec::new();
         for object in &tables {
             match script_table_bundle(
@@ -603,6 +669,9 @@ pub async fn generate_script(
                 }
             }
         }
+        if dropping && bundles.len() != tables.len() {
+            return Err(format!("Incomplete table definitions; DROP AND CREATE cancelled: {}", warnings.join("; ")));
+        }
         // Create every table before inserting rows or adding foreign keys,
         // so a child table never runs before the table it references.
         for bundle in &bundles {
@@ -613,12 +682,8 @@ pub async fn generate_script(
             warnings.extend(bundle.warnings.clone());
         }
         if options.include_create {
-            match foreign_key_sql(conn, creds, database, &tables).await {
-                Ok(chunk) => sql.push_str(&chunk),
-                Err(error) => {
-                    warnings.push(format!("Foreign keys: {error}"));
-                    sql.push_str(&format!("-- skipped foreign keys: {error}\n\n"));
-                }
+            if options.include_foreign_keys {
+                sql.push_str(&foreign_key_sql(creds.engine, &tables, foreign_keys));
             }
             for object in views.iter().chain(routines.iter()) {
                 match script_object(conn, creds, database, object, true, false).await {
@@ -627,6 +692,7 @@ pub async fn generate_script(
                         warnings.extend(notes);
                     }
                     Err(error) => {
+                        if dropping { return Err(format!("Cannot recreate {}.{}: {error}", object.schema, object.name)); }
                         warnings.push(format!("{}.{}: {error}", object.schema, object.name));
                         sql.push_str(&format!(
                             "-- skipped {}.{}: {error}\n\n",
@@ -900,23 +966,11 @@ fn assemble_insert(
     (sql, warnings)
 }
 
-async fn foreign_key_sql(
-    conn: &mut EngineConn,
-    creds: &Credentials,
-    database: &str,
+fn foreign_key_sql(
+    engine: EngineKind,
     tables: &[DbObject],
-) -> Result<String, String> {
-    if tables.is_empty() {
-        return Ok(String::new());
-    }
-    let keys = match conn {
-        EngineConn::Mssql(client) => mssql::foreign_keys(client, database).await?,
-        EngineConn::Postgres(clients) => {
-            let client = postgres::ensure(clients, creds, database).await?;
-            postgres::foreign_keys(client).await?
-        }
-        EngineConn::Mysql(_) | EngineConn::Closed => return Ok(String::new()),
-    };
+    keys: Vec<script::ForeignKey>,
+) -> String {
     let included: std::collections::HashSet<(String, String)> = tables
         .iter()
         .map(|object| (object.schema.to_ascii_lowercase(), object.name.to_ascii_lowercase()))
@@ -931,10 +985,10 @@ async fn foreign_key_sql(
         if key.columns.is_empty() || key.columns.len() != key.ref_columns.len() {
             continue;
         }
-        sql.push_str(&script::add_foreign_key_sql(creds.engine, &key));
+        sql.push_str(&script::add_foreign_key_sql(engine, &key));
         sql.push_str("\n\n");
     }
-    Ok(sql)
+    sql
 }
 
 async fn create_view_sql(

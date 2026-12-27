@@ -62,6 +62,7 @@ export function DiagramDesigner(props: {
   onEngine: (engine: EngineKind) => void;
   onImplement: (sql: string) => void;
   onSaveFile: (fileName: string, contents: string) => Promise<"saved" | "cancelled">;
+  onExport: (name: string, contents: string | Uint8Array, extension: string) => Promise<"saved" | "cancelled">;
   onOpenFile: () => Promise<{ name: string; contents: string } | null>;
 }) {
   const model = useMemo(() => parseDbml(props.dbml), [props.dbml]);
@@ -71,7 +72,22 @@ export function DiagramDesigner(props: {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [editorWidth, setEditorWidth] = useState(360);
+  const [zoom, setZoom] = useState(1);
+  const [map, setMap] = useState(false);
+  const [focus, setFocus] = useState("");
+  const [related, setRelated] = useState(false);
+  const [previous, setPrevious] = useState<typeof positions | null>(null);
+  const [view, setView] = useState({ x: 0, y: 0, w: 0, h: 0 });
   const stageRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const stage = stageRef.current!;
+    const update = () => setView({ x: stage.scrollLeft / zoom, y: stage.scrollTop / zoom, w: stage.clientWidth / zoom, h: stage.clientHeight / zoom });
+    const observer = new ResizeObserver(update);
+    observer.observe(stage);
+    stage.addEventListener("scroll", update);
+    update();
+    return () => { observer.disconnect(); stage.removeEventListener("scroll", update); };
+  }, [zoom, map]);
   const codeRef = useRef<Parameters<OnMount>[0] | null>(null);
   const drag = useRef<{ key: string; dx: number; dy: number } | null>(null);
 
@@ -81,8 +97,8 @@ export function DiagramDesigner(props: {
       const active = drag.current;
       if (!stage || !active) return;
       const rect = stage.getBoundingClientRect();
-      const x = Math.max(8, event.clientX - rect.left + stage.scrollLeft - active.dx);
-      const y = Math.max(8, event.clientY - rect.top + stage.scrollTop - active.dy);
+      const x = Math.max(8, (event.clientX - rect.left + stage.scrollLeft) / zoom - active.dx);
+      const y = Math.max(8, (event.clientY - rect.top + stage.scrollTop) / zoom - active.dy);
       setPositions((current) => ({ ...current, [active.key]: { x, y } }));
     };
     const up = () => {
@@ -94,7 +110,7 @@ export function DiagramDesigner(props: {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
     };
-  }, []);
+  }, [zoom]);
 
   const auto = useMemo(() => layoutTables(model.tables, model.refs), [model]);
   const placed = model.tables.map((table) => {
@@ -102,6 +118,10 @@ export function DiagramDesigner(props: {
     return { table, key, pos: positions[key] ?? auto[key] ?? { x: MARGIN, y: MARGIN } };
   });
   const lines = relationshipLines(placed, model.refs);
+  const selected = placed.find(item => item.key === focus);
+  const connected = new Set([focus]);
+  for (const line of lines) if (line.ends.includes(focus)) line.ends.forEach(key => connected.add(key));
+  const isolate = related && !!selected;
   const bounds = lines.reduce(
     (size, line) => ({
       w: Math.max(size.w, line.right + 36),
@@ -122,13 +142,52 @@ export function DiagramDesigner(props: {
     const rect = stage.getBoundingClientRect();
     drag.current = {
       key,
-      dx: event.clientX - rect.left + stage.scrollLeft - pos.x,
-      dy: event.clientY - rect.top + stage.scrollTop - pos.y,
+      dx: (event.clientX - rect.left + stage.scrollLeft) / zoom - pos.x,
+      dy: (event.clientY - rect.top + stage.scrollTop) / zoom - pos.y,
     };
   }
 
+  function schemaColor(schema: string) {
+    return "hsl(" + Array.from(schema).reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 210) + " 60% 45%)";
+  }
+
+  function pan(svg: SVGSVGElement, x: number, y: number) {
+    const point = new DOMPoint(x, y).matrixTransform(svg.getScreenCTM()!.inverse());
+    stageRef.current?.scrollTo((point.x - view.w / 2) * zoom, (point.y - view.h / 2) * zoom);
+  }
+
+  async function exportDiagram(format: "png" | "svg") {
+    setBusy(true);
+    try {
+      const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const cards = placed.map(({ table, pos }) =>
+        '<g transform="translate(' + pos.x + ' ' + pos.y + ')"><rect width="240" height="' + cardHeight(table) + '" fill="white" stroke="#64748b"/>' +
+        '<rect width="240" height="28" fill="' + schemaColor(table.schema) + '"/><text x="8" y="19" fill="white">' + escape([table.schema, table.name].filter(Boolean).join(".")) + '</text>' +
+        table.columns.map((c, i) => '<text x="8" y="' + (HEAD + i * ROW + 16) + '">' + escape((c.pk ? "PK " : "") + c.name + " : " + c.type) + '</text>').join("") + '</g>').join("");
+      const paths = lines.map(l => '<path d="' + l.d + '"/>' + l.marks.map(m => '<path d="' + m.d + '"/>').join("")).join("");
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + bounds.w + '" height="' + bounds.h + '" font-family="Segoe UI, sans-serif" font-size="13"><rect width="100%" height="100%" fill="white"/><g stroke="#334155" fill="none" stroke-width="1.5">' + paths + '</g>' + cards + '</svg>';
+      let contents: string | Uint8Array = svg;
+      if (format === "png") {
+        if (bounds.w * bounds.h > 32000000 || Math.max(bounds.w, bounds.h) > 16000) throw new Error("Diagram too large for PNG. Export SVG instead.");
+        const image = new Image();
+        image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(bounds.w); canvas.height = Math.ceil(bounds.h);
+        canvas.getContext("2d")!.drawImage(image, 0, 0);
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve));
+        if (!blob) throw new Error("PNG encoding failed.");
+        contents = new Uint8Array(await blob.arrayBuffer());
+      }
+      const result = await props.onExport(fileName.replace(/\.dbdesign$/i, "") + "." + format, contents, format);
+      setNote(result === "saved" ? "Diagram exported." : "Export cancelled.");
+    } catch (reason) { setNote(errorText(reason)); }
+    finally { setBusy(false); }
+  }
+
   function arrange() {
-    setPositions(layoutTables(model.tables, model.refs));
+    setPrevious(positions);
+    setPositions(auto);
     if (stageRef.current) stageRef.current.scrollTo(0, 0);
     setNote("Arranged tables by relationship.");
   }
@@ -220,10 +279,16 @@ export function DiagramDesigner(props: {
     try {
       const file = await props.onOpenFile();
       if (!file) return;
+      if (/\.dbdesign$/i.test(file.name) && !file.contents.trim().startsWith("{")) throw new Error("Invalid design file.");
       const design = decodeDesign(file.contents);
+      const parsed = parseDbml(design.dbml);
+      if (parsed.errors.length || (!parsed.tables.length && design.dbml.trim())) throw new Error(parsed.errors[0] || "No valid tables found.");
+      if (props.dbml.trim() && !window.confirm("Replace the current diagram with " + file.name + "? Unsaved changes will be lost.")) return;
       props.onDbml(design.dbml);
       if (design.engine) props.onEngine(design.engine);
       setPositions(design.positions);
+      setPrevious(null); setFocus(""); setRelated(false); setZoom(1);
+      stageRef.current?.scrollTo(0, 0);
       const name = /\.dbdesign$/i.test(file.name) ? file.name : file.name.replace(/\.[^.]+$/, "") + ".dbdesign";
       setFileName(name || "DatabaseDesign.dbdesign");
       setNote(`Opened ${file.name}.`);
@@ -272,6 +337,25 @@ export function DiagramDesigner(props: {
           <ArrangeIcon />
           Arrange
         </button>
+        <button className="diagram-tool" disabled={!previous} onClick={() => { if (previous) setPositions(previous); setPrevious(null); }}>Undo layout</button>
+        <button className="diagram-tool" onClick={() => setMap(!map)} aria-pressed={map}>Mini Map</button>
+        <button className="diagram-tool" onClick={() => {
+          const el = stageRef.current!;
+          setZoom(Math.min(1, el.clientWidth / bounds.w, el.clientHeight / bounds.h));
+          el.scrollTo(0, 0);
+        }}>Zoom to Fit</button>
+        <button className="diagram-tool" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}% · Reset</button>
+        <input aria-label="Find table" placeholder="Find table" list="diagram-tables" onChange={event => {
+          const query = event.target.value.trim().toLowerCase();
+          const matches = placed.filter(p => p.key.toLowerCase() === query || p.table.name.toLowerCase() === query);
+          if (matches.length !== 1) return;
+          const item = matches[0], el = stageRef.current!;
+          setFocus(item.key); setRelated(false); setZoom(1);
+          requestAnimationFrame(() => el.scrollTo(item.pos.x + CARD_W / 2 - el.clientWidth / 2, item.pos.y + cardHeight(item.table) / 2 - el.clientHeight / 2));
+        }} />
+        <datalist id="diagram-tables">{placed.map(p => <option key={p.key} value={[p.table.schema, p.table.name].filter(Boolean).join(".")} />)}</datalist>
+        <button className="diagram-tool" disabled={!selected} onClick={() => setRelated(!isolate)}>{isolate ? "Show All" : "Hide Unrelated"}</button>
+        {(["svg", "png"] as const).map(format => <button key={format} disabled={busy || !placed.length} className="diagram-tool" onClick={() => void exportDiagram(format)}>{format.toUpperCase()}</button>)}
         <label>
           Engine
           <select value={props.engine} onChange={(event) => props.onEngine(event.target.value as EngineKind)}>
@@ -398,10 +482,11 @@ export function DiagramDesigner(props: {
         <div className="splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize code editor" onMouseDown={startEditorResize} />
         <div className="diagram-canvas">
           <div className="diagram-stage" ref={stageRef}>
-          <div className="diagram-sheet" style={{ width: bounds.w, height: bounds.h }}>
+          <div style={{ width: bounds.w * zoom, height: bounds.h * zoom, overflow: "hidden" }}>
+          <div className="diagram-sheet" style={{ width: bounds.w, height: bounds.h, transform: "scale(" + zoom + ")", transformOrigin: "top left" }}>
             <svg className="diagram-lines" width={bounds.w} height={bounds.h}>
               {lines.map((line) => (
-                <g key={line.key}>
+                <g key={line.key} style={{ display: isolate && !line.ends.includes(focus) ? "none" : undefined, opacity: selected && !line.ends.includes(focus) ? 0.3 : 1 }}>
                   <title>{line.title}</title>
                   <path d={line.d} />
                   {line.marks.map((mark) => (
@@ -416,8 +501,8 @@ export function DiagramDesigner(props: {
               ))}
             </svg>
             {placed.map((item) => (
-              <article key={item.key} className="diagram-card" style={{ left: item.pos.x, top: item.pos.y }}>
-                <header onMouseDown={(event) => startDrag(event, item.key, item.pos)}>
+              <article key={item.key} className="diagram-card" onClick={() => setFocus(item.key)} style={{ display: isolate && !connected.has(item.key) ? "none" : undefined, outline: focus === item.key ? "2px solid var(--studio-link)" : undefined, left: item.pos.x, top: item.pos.y }}>
+                <header style={{ boxShadow: "inset 5px 0 " + schemaColor(item.table.schema) }} onMouseDown={(event) => startDrag(event, item.key, item.pos)}>
                   {item.table.schema ? `${item.table.schema}.${item.table.name}` : item.table.name}
                 </header>
                 {item.table.columns.map((column) => {
@@ -438,6 +523,14 @@ export function DiagramDesigner(props: {
             ))}
           </div>
           </div>
+          </div>
+          {map && <svg aria-label="Mini Map" viewBox={"0 0 " + bounds.w + " " + bounds.h}
+            style={{ position: "absolute", right: 16, top: 8, width: "28%", maxHeight: "32%", background: "var(--panel)", border: "1px solid var(--border)", touchAction: "none", cursor: "move" }}
+            onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); pan(e.currentTarget, e.clientX, e.clientY); }}
+            onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) pan(e.currentTarget, e.clientX, e.clientY); }}>
+            {placed.filter(p => !isolate || connected.has(p.key)).map(p => <rect key={p.key} x={p.pos.x} y={p.pos.y} width={CARD_W} height={cardHeight(p.table)} fill={schemaColor(p.table.schema)} />)}
+            <rect x={view.x} y={view.y} width={Math.min(bounds.w, view.w)} height={Math.min(bounds.h, view.h)} fill="#4080ff33" stroke="var(--studio-link)" vectorEffect="non-scaling-stroke" strokeWidth="2" />
+          </svg>}
           <div className="diagram-legend">
             <LegendRow left="one" right="one" label="One to one" />
             <LegendRow left="one" right="many" label="One to many" />
@@ -502,6 +595,7 @@ type Point = { x: number; y: number };
 type Box = { key: string; x: number; y: number; w: number; h: number };
 type Placed = { table: DbmlTable; key: string; pos: DesignPoint };
 type RelLine = {
+  ends: string[];
   key: string;
   title: string;
   d: string;
@@ -574,7 +668,7 @@ function relationshipLines(placed: Placed[], refs: DbmlRef[]): RelLine[] {
       { key: "from", ...fromLabel, text: draft.ref.fromEnd === "one" ? "1" : "N" },
       { key: "to", ...toLabel, text: draft.ref.toEnd === "one" ? "1" : "N" },
     ].filter((label) => keepOnce(seenLabels, `${n(label.x)}:${n(label.y)}:${label.text}`));
-    return { key, title, d: toPath(points), marks, labels, right, bottom };
+    return { key, ends: [draft.from.key, draft.to.key], title: key + " · " + title, d: toPath(points), marks, labels, right, bottom };
   });
 }
 

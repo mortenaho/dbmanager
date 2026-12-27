@@ -70,7 +70,7 @@ import { FullBackupDialog } from "./components/FullBackupDialog";
 import { DropObjectDialog, type DropTarget } from "./components/DropObjectDialog";
 import { AboutDialog } from "./components/AboutDialog";
 import { RenameDialog } from "./components/RenameDialog";
-import { ScriptDialog, type ScriptGenerateOptions, type ScriptPreset } from "./components/ScriptDialog";
+import { ScriptDialog, type ScriptPreset } from "./components/ScriptDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { PlanDialog } from "./components/PlanDialog";
 import { editorReferences, routineSignatures, type SqlCatalog } from "./sql/complete";
@@ -289,7 +289,7 @@ export default function App() {
         else if (historyOpen) setHistoryOpen(false);
         else if (createDbId) setCreateDbId(null);
         else if (rename) setRename(null);
-        else if (scriptJob) setScriptJob(null);
+        else if (scriptJob) return;
         else if (connectOpen) cancelConnect();
         else if (tabsRef.current.some((tab) => tab.id === activeRef.current && tab.running)) {
           event.preventDefault();
@@ -1004,7 +1004,7 @@ export default function App() {
     }
   }
 
-  const scriptingRef = useRef(false);
+
 
   function bytesToBase64(bytes: Uint8Array): string {
     let binary = "";
@@ -1301,75 +1301,6 @@ export default function App() {
   ) {
     setScriptJob({ connectionId, database, object, preset });
     setMenu(null);
-  }
-
-  async function runGenerate(
-    connectionId: string,
-    database: string,
-    object: DbObject | null,
-    mode: "create" | "insert" | "both" | "schema" | "backup",
-    options?: ScriptGenerateOptions,
-  ) {
-    if (!options) {
-      openScriptDialog(connectionId, database, object, mode);
-      return;
-    }
-    if (scriptingRef.current) return;
-    scriptingRef.current = true;
-    const backup = Boolean(options?.includeData) && Boolean(options?.includeCreate) && !object;
-    showNotice(backup || options?.includeData ? "Creating script..." : "Generating script...");
-    try {
-      const request = options ?? {
-        includeCreate: mode !== "insert",
-        includeData: mode === "insert" || mode === "both",
-        includeDatabase: true,
-        includeSchemas: true,
-        includeTables: true,
-        includeViews: true,
-        includeProcedures: true,
-        includeFunctions: true,
-        selected: object
-          ? [{ schema: object.schema, name: object.name, kind: object.kind }]
-          : null,
-      };
-      const selected = request.selected ?? [];
-      const single = selected.length === 1 ? selected[0] : null;
-      const result = await generateScript(
-        connectionId,
-        database,
-        single?.schema ?? object?.schema ?? "",
-        single?.name ?? object?.name ?? database,
-        "database",
-        request.includeCreate,
-        request.includeData,
-        request,
-      );
-      const notes = result.warnings.length ? `\n-- ${result.warnings.join("\n-- ")}\n` : "";
-      const sql = `${result.sql}${notes}`;
-      const fileName = single
-        ? `${single.name}.sql`
-        : `${database}-${request.includeData ? "backup" : "script"}.sql`;
-      if (request.includeData || sql.length > 1_500_000) {
-        const saved = await saveSqlFile(fileName, sql);
-        showNotice(
-          saved === "cancelled"
-            ? "Save cancelled."
-            : result.warnings.length
-              ? `Saved ${fileName} with ${result.warnings.length} warning(s).`
-              : `Saved ${fileName}.`,
-        );
-      } else {
-        openTab(connectionId, database, sql.endsWith("\n") ? sql : `${sql}\n`, fileName);
-        if (result.warnings.length) {
-          showNotice(`Script opened with ${result.warnings.length} warning(s).`);
-        }
-      }
-    } catch (reason) {
-      showFailure(errorText(reason));
-      throw reason;
-    } finally {
-      scriptingRef.current = false;
-    }
   }
 
   const runRef = useRef(runQuery);
@@ -1703,7 +1634,7 @@ export default function App() {
     onSelectTop: openTab,
     onDesignTable: openTableDesign,
     onScriptRoutine: openRoutine,
-    onGenerateScript: runGenerate,
+    onGenerateScript: async (...args) => openScriptDialog(...args),
     onDropObject: (connection, database, object) => setDropTarget({ connection, database, object }),
     onRenameObject: (connectionId, database, object) => setRename({
       kind: object.kind === "procedure" ? "procedure" : "table", objectKind: object.kind,
@@ -1801,7 +1732,7 @@ export default function App() {
                 }
               },
             },
-            {
+            ...(activeConnection?.engine === "mssql" ? [{
               label: "Full Backup (.bak)...",
               hint: "SQL Server",
               icon: <BackupIcon />,
@@ -1811,7 +1742,7 @@ export default function App() {
                   setFullBackupTarget({ connectionId: activeConnection.id, database: activeTab.database });
                 }
               },
-            },
+            }] : []),
             {
               label: "Disconnect",
               hint: "",
@@ -2339,6 +2270,7 @@ export default function App() {
                   onSaveFile={(fileName, contents) =>
                     saveFile(fileName, contents, { name: "Database design", extensions: ["dbdesign"] })
                   }
+                  onExport={(name, bytes, extension) => saveFile(name, bytes, { name: "Diagram", extensions: [extension] })}
                   onOpenFile={openTextFile}
                   onImplement={(sql) => {
                     const current = tabs.find((tab) => tab.id === activeTabId);
@@ -2577,7 +2509,7 @@ export default function App() {
         />
       ) : null}
       {fullBackupTarget ? (
-        <FullBackupDialog {...fullBackupTarget}
+        <FullBackupDialog {...fullBackupTarget} server={connections.find(c => c.id === fullBackupTarget.connectionId)?.host ?? fullBackupTarget.connectionId}
           onCancel={() => setFullBackupTarget(null)}
           onCompleted={(path) => { setFullBackupTarget(null); showNotice(`Full backup saved on SQL Server: ${path}`); }} />
       ) : null}
@@ -2616,6 +2548,8 @@ export default function App() {
       ) : null}
       {scriptJob ? (
         <ScriptDialog
+          key={JSON.stringify([scriptJob.connectionId, scriptJob.database])}
+          server={connections.find(c => c.id === scriptJob.connectionId)?.host ?? scriptJob.connectionId}
           connectionId={scriptJob.connectionId}
           database={scriptJob.database}
           engine={connections.find((item) => item.id === scriptJob.connectionId)?.engine ?? "postgres"}
@@ -2623,15 +2557,9 @@ export default function App() {
           object={scriptJob.object}
           preset={scriptJob.preset}
           onCancel={() => setScriptJob(null)}
-          onGenerate={async (options) => {
-            const job = scriptJob;
-            await runGenerate(
-              job.connectionId,
-              job.database,
-              job.object,
-              options.includeData && options.includeCreate ? "both" : options.includeData ? "insert" : "create",
-              options,
-            );
+          onSave={saveSqlFile}
+          onOpen={(sql, name) => {
+            openTab(scriptJob.connectionId, scriptJob.database, sql, name);
             setScriptJob(null);
           }}
         />

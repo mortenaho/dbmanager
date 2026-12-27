@@ -68,6 +68,9 @@ export type ScriptGenerateRequest = {
   includeData: boolean;
   includeDatabase?: boolean;
   includeSchemas?: boolean;
+  includeDependencies?: boolean;
+  includeForeignKeys?: boolean;
+  dropMode?: string;
   includeTables?: boolean;
   includeViews?: boolean;
   includeProcedures?: boolean;
@@ -98,6 +101,9 @@ export function generateScript(
     includeData: options.includeData,
     includeDatabase: options.includeDatabase,
     includeSchemas: options.includeSchemas,
+    includeDependencies: options.includeDependencies,
+    includeForeignKeys: options.includeForeignKeys,
+    dropMode: options.dropMode,
     includeTables: options.includeTables,
     includeViews: options.includeViews,
     includeProcedures: options.includeProcedures,
