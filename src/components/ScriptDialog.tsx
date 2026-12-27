@@ -31,6 +31,7 @@ type Props = {
   database: string;
   engine: EngineKind;
   object: DbObject | null;
+  selection?: DbObject[];
   preset: ScriptPreset;
   onCancel: () => void;
   onGenerate: (options: ScriptGenerateOptions) => Promise<void>;
@@ -62,6 +63,7 @@ export function ScriptDialog({
   database,
   engine,
   object,
+  selection,
   preset,
   onCancel,
   onGenerate,
@@ -84,6 +86,8 @@ export function ScriptDialog({
         if (cancel) return;
         setObjects(items);
         setOptions((current) => {
+          if (selection) return { ...current, includeDatabase: false, includeSchemas: false,
+            selected: selection.map(({ schema, name, kind }) => ({ schema, name, kind })) };
           if (object) {
             return {
               ...current,
@@ -115,7 +119,7 @@ export function ScriptDialog({
     return () => {
       cancel = true;
     };
-  }, [connectionId, database, object, supportsSchemas]);
+  }, [connectionId, database, object, selection, supportsSchemas]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -246,6 +250,10 @@ export function ScriptDialog({
           <span>Generate Script</span>
           <span className="script-title-target">{title}</span>
         </div>
+        {selection && <details style={{ maxHeight: 110, overflow: "auto" }} open>
+          <summary>{scripted.length} selected objects</summary>
+          {scripted.map(item => <div key={keyOf(item.schema, item.name, item.kind)}>{item.kind}: {item.schema}.{item.name}</div>)}
+        </details>}
         <div className="script-toolbar">
           <Toggle icon={<DatabaseIcon />} label="Database" checked={options.includeDatabase} disabled={busy} onChange={(checked) => patch({ includeDatabase: checked })} />
           <Toggle icon={<ScriptIcon />} label="Structure" checked={options.includeCreate} disabled={busy} onChange={(checked) => patch({ includeCreate: checked })} />

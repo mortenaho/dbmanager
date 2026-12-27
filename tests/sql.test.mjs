@@ -206,6 +206,101 @@ test("MySQL reordering validates metadata and handles escaped identifiers and co
   assert.throws(() => reorderMysqlColumns("db", "t", ["c"], ""), /definitions could not be read/);
 });
 const { dropObjectSql } = load(resolve(root, "src/types.ts"));
+const { executionRange } = load(resolve(root, "src/sql/statements.ts"));
+const { callAt } = load(resolve(root, "src/sql/complete.ts"));
+
+test("current SQL preserves quoted semicolons and separates SQL Server batches", () => {
+  const sql = "SELECT ';' /* ; */;\r\n GO -- next\r\nSELECT [a;b], 2; -- ;";
+  assert.equal(executionRange(sql, "mssql", 3, false).count, 2);
+  assert.equal(executionRange("SELECT 1;\nSELECT 2;", "mssql", 9, true).sql, "SELECT 1;");
+  assert.equal(executionRange(sql, "mssql", sql.indexOf("2;"), true).sql, "SELECT [a;b], 2;");
+  assert.equal(executionRange("SELECT $$a;b$$;", "postgres", 0, false).count, 1);
+  assert.equal(executionRange("CREATE PROC p AS BEGIN SELECT 1; SELECT 2; END", "mssql", 25, true).preview, true);
+});
+
+test("completion respects comments and the innermost SELECT alias", () => {
+  assert.deepEqual(suggest("SELECT 1 -- SELECT x."), []);
+  const local = { ...catalog, tables: [...catalog.tables, { schema: "dbo", name: "Other", kind: "table" }],
+    columns: [...catalog.columns, { schema: "dbo", table: "Other", name: "OtherId", dataType: "int" }] };
+  const sql = "SELECT e. FROM dbo.Events e WHERE EXISTS (SELECT e. FROM dbo.Other e)";
+  assert.deepEqual(suggest(sql, local, sql.lastIndexOf("e.") + 2).map(i => i.label), ["OtherId"]);
+  assert.deepEqual(suggest(sql, local, sql.indexOf("e.") + 2).map(i => i.label), ["LocalId"]);
+});
+
+test("join suggestions keep different FK paths separate and pair compound keys", () => {
+  const sql = "SELECT * FROM dbo.Events e JOIN ";
+  const foreignKeys = [["FK_A","dbo","Events","Id","dbo","Child","EventId"],
+    ["FK_A","dbo","Events","Tenant","dbo","Child","Tenant"],
+    ["FK_B","dbo","Events","Owner","dbo","Child","Id"]];
+  const joins = suggest(sql, { ...catalog, foreignKeys }).filter(i => i.label.includes("FK_"));
+  assert.equal(joins.length, 2);
+  assert.equal(joins[0].insertText, "[dbo].[Child] ON [e].[Id] = [Child].[EventId] AND [e].[Tenant] = [Child].[Tenant]");
+  assert.equal(suggest(sql).some(i => i.insertText.includes(" ON ")), false);
+});
+
+test("signature help ignores nested commas and quoted strings", () => {
+  const { parameterDefaults } = load(resolve(root, "src/sql/complete.ts"));
+  const defaults = parameterDefaults("CREATE PROC pay @p decimal(9,2) = 2.5, @s varchar(99) = 'a,b' AS SELECT @p");
+  assert.deepEqual([...defaults], [["@p", "2.5"], ["@s", "'a,b'"]]);
+  const source = { ...catalog, parameters: [["dbo","pay","1","amount","int",null],["dbo","pay","1","memo","text","'abc'"]] };
+  for (const sql of ["EXEC dbo.pay 'a,b', ", "CALL dbo.pay(coalesce(1,2), "]) {
+    const help = callAt(sql, sql.length, source);
+    assert.equal(help.index, 1);
+    assert.equal(help.candidates[0].parameters[1].label, "memo text = 'abc'");
+  }
+});
+const { parsePastedColumns, columnErrors, compatibleTypes } = load(resolve(root, "src/sql/designerInput.ts"));
+const { parseSearch, searchTargets, qualified, neighbors, profileKey } = load(resolve(root, "src/sql/explorer.ts"));
+
+test("designer rejects cleared existing names instead of generating DROP", () => {
+  const result = buildTableStatements({ ...design, next: [column("Id"), column("", "Value")] });
+  assert.match(result.error, /empty names/);
+  assert.deepEqual(result.statements, []);
+});
+
+test("spreadsheet paste keeps order and validates each row against existing names", () => {
+  const input = "Name\tnvarchar(64)\tno\r\nPrice\tdecimal(8,2)\t1\r\n";
+  const rows = parsePastedColumns("mssql", input, []);
+  assert.deepEqual(rows.map(r => [r.name, r.nullable, r.error]), [["Name", false, ""], ["Price", true, ""]]);
+  assert.equal(rows[0].length, 64);
+  assert.equal(rows[1].scale, 2);
+  assert.ok(parsePastedColumns("mssql", input, ["name"])[0].error);
+  const bad = parsePastedColumns("mysql", "A\tint\tyes\na\tint\t0\nB\tvarchar(0)\t1\nC\tdate\tmaybe", []);
+  assert.ok(bad.every(row => row.error));
+});
+
+test("designer validates type limits and ordered relationship mappings", () => {
+  const fields = [{ ...column("A"), dataType: "nvarchar", length: 4001 },
+    { ...column("B"), dataType: "decimal", precision: 3, scale: 4 }];
+  assert.ok(columnErrors("mssql", fields).every(Boolean));
+  assert.ok(compatibleTypes("int4", "integer"));
+  assert.ok(!compatibleTypes("bigint", "varchar(30)"));
+  const bad = buildTableStatements({ ...design, next: design.previous, nextRelations: [
+    { name: "FK", columns: ["Id","Value"], refSchema: "dbo", refTable: "Other", refColumns: ["id","id"] }
+  ] });
+  assert.match(bad.error, /more than once/);
+});
+
+test("explorer typed queries respect database and server scope", () => {
+  const a = { id: "1", profileId: "alice", database: "db", databases: ["db", "other"] };
+  const b = { ...a, id: "2", profileId: "bob" };
+  const current = { connectionId: a.id, database: "other" };
+  assert.deepEqual(parseSearch("sp:Payment"), { kind: "procedure", term: "payment" });
+  assert.equal(parseSearch("unknown:x"), null);
+  assert.deepEqual(searchTargets([a,b], current, "database"), [{ connection: a, database: "other" }]);
+  assert.equal(searchTargets([a,b], current, "server").length, 2);
+  assert.equal(searchTargets([a,b], current, "all").length, 4);
+  assert.notEqual(profileKey(a), profileKey(b));
+});
+
+test("explorer quotes drops and traverses direct dependencies without self loops", () => {
+  const a = { kind: "table", schema: "dbo", name: "T]" };
+  const b = { kind: "view", schema: "dbo", name: "V" };
+  assert.equal(qualified({connection:{engine:"mssql"}, object:a, column:"Key"}), "[dbo].[T]]].[Key]");
+  const edges = [["dbo","V","V","dbo","T]","U"], ["dbo","V","V","dbo","V","V"]];
+  assert.deepEqual(neighbors(edges, [a,b], a, false), [b]);
+  assert.deepEqual(neighbors(edges, [a,b], b, true), [a]);
+});
 test("drop statements qualify and escape table and procedure identifiers", () => {
   const table = { kind: "table", schema: "Ex]am", name: "Qu]iz" };
   assert.equal(dropObjectSql("mssql", "Academy", table), "DROP TABLE [Ex]]am].[Qu]]iz];");

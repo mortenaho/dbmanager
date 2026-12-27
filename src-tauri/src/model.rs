@@ -90,6 +90,10 @@ pub struct DbObject {
     pub created: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_count: Option<i64>,
+    #[serde(default)]
+    pub size_bytes: Option<i64>,
+    #[serde(default)]
+    pub modified: Option<String>,
 }
 
 impl DbObject {
@@ -104,6 +108,8 @@ impl DbObject {
             kind: kind.into(),
             created: String::new(),
             row_count: None,
+            size_bytes: None,
+            modified: None,
         }
     }
 }
@@ -138,6 +144,7 @@ pub struct ColumnRef {
     pub table: String,
     pub name: String,
     pub data_type: String,
+    pub nullable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

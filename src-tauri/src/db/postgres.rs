@@ -110,7 +110,8 @@ pub async fn list_objects(client: &Client) -> Result<Vec<DbObject>, String> {
         .query(
             "SELECT n.nspname, c.relname,
                     CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'view' ELSE 'table' END,
-                    CASE WHEN c.relkind IN ('r', 'm') AND c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END
+                    CASE WHEN c.relkind IN ('r', 'm') AND c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END,
+                    CASE WHEN c.relkind IN ('r', 'm') AND has_table_privilege(c.oid, 'SELECT') THEN pg_total_relation_size(c.oid) END
              FROM pg_class c
              JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE c.relkind IN ('r', 'p', 'v', 'm')
@@ -130,6 +131,8 @@ pub async fn list_objects(client: &Client) -> Result<Vec<DbObject>, String> {
                 kind: row.try_get(2).map_err(|e| e.to_string())?,
                 created: String::new(),
                 row_count: row.try_get(3).unwrap_or(None),
+                size_bytes: row.try_get(4).unwrap_or(None),
+                modified: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -164,7 +167,7 @@ pub async fn list_objects(client: &Client) -> Result<Vec<DbObject>, String> {
 pub async fn list_all_columns(client: &Client) -> Result<Vec<ColumnRef>, String> {
     let rows = client
         .query(
-            "SELECT table_schema, table_name, column_name, data_type
+            "SELECT table_schema, table_name, column_name, data_type || COALESCE('(' || character_maximum_length::text || ')',''), is_nullable
              FROM information_schema.columns
              WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
              ORDER BY table_schema, table_name, ordinal_position
@@ -180,6 +183,7 @@ pub async fn list_all_columns(client: &Client) -> Result<Vec<ColumnRef>, String>
                 table: row.try_get(1).map_err(|e| e.to_string())?,
                 name: row.try_get(2).map_err(|e| e.to_string())?,
                 data_type: row.try_get(3).map_err(|e| e.to_string())?,
+                nullable: row.try_get::<_, String>(4).ok().map(|s| s == "YES"),
             })
         })
         .collect()
@@ -226,6 +230,7 @@ pub async fn script_routine(
     schema: &str,
     name: &str,
     kind: &str,
+    specific: Option<&str>,
 ) -> Result<String, String> {
     let prokind = if kind == "procedure" { "p" } else { "f" };
     let rows = client
@@ -233,9 +238,10 @@ pub async fn script_routine(
             "SELECT pg_get_functiondef(p.oid)
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = $1 AND p.proname = $2 AND p.prokind = $3
+             WHERE n.nspname = $1 AND p.proname = $2 AND p.prokind::text = $3
+               AND ($4::text IS NULL OR p.proname || '_' || p.oid::text = $4)
              ORDER BY p.oid",
-            &[&schema, &name, &prokind],
+            &[&schema, &name, &prokind, &specific],
         )
         .await
         .map_err(|e| e.to_string())?;

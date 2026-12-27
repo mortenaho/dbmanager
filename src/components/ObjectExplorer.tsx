@@ -265,12 +265,17 @@ export function ObjectExplorer({
     if (!force && (objectsRef.current[key] || loadingRef.current.has(key))) return;
     const branch = folder ? folderKey(key, folder) : key;
     const generation = versions.current.get(key);
+    const kinds = ["table", "view", "procedure", "function"];
+    const revisions = new Map(kinds.map(kind => [kind, versions.current.get(folderKey(key, kind))]));
     return request(branch, () => listObjects(connection.id, database), data => {
       if (folder && generation !== versions.current.get(key)) return;
       const fetchedAt = new Date().toLocaleString();
-      const fresh = data.filter(o => !folder || o.kind === folder).map(o => ({ ...o, fetchedAt }));
+      // A newer refresh of one folder wins over an older database-wide response.
+      const replace = (kind: string) => folder ? kind === folder :
+        revisions.get(kind) === versions.current.get(folderKey(key, kind));
+      const fresh = data.filter(o => replace(o.kind)).map(o => ({ ...o, fetchedAt }));
       const previous = objectsRef.current[key] || [];
-      const next = folder ? previous.filter(o => o.kind !== folder).concat(fresh) : fresh;
+      const next = previous.filter(o => !replace(o.kind)).concat(fresh);
       objectsRef.current = { ...objectsRef.current, [key]: next };
       setObjects(objectsRef.current);
       for (const object of previous) {
@@ -292,12 +297,18 @@ export function ObjectExplorer({
       const failed = result.messages.find(message => message.level === "error");
       if (failed) throw new Error(failed.text);
       return (result.resultSets[0]?.rows ?? []).map(row => ({ name: row[0] ?? "", owner: row[1] ?? "" }));
-    }, rows => setSchemas(old => ({ ...old, [connection.id + ":" + database]: rows })));
+    }, rows => {
+      if (selectedRef.current.startsWith(key + ":") && !rows.some(s => selectedRef.current === key + ":" + s.name)) setSelected(key);
+      setSchemas(old => ({ ...old, [connection.id + ":" + database]: rows }));
+    });
   }
 
   useEffect(() => {
     if (reloadKey === 0) return;
-    setObjects({});
+    // Retain the last valid rows until each open branch has refreshed.
+    objectsRef.current = Object.fromEntries(Object.entries(objectsRef.current).filter(([key]) =>
+      expandedRef.current.has("db:" + key) || key === shownFolder.current?.connectionId + ":" + shownFolder.current?.database));
+    setObjects(objectsRef.current);
     setColumns({});
     for (const connection of connectionsRef.current) {
       for (const database of connection.databases) {
@@ -419,7 +430,12 @@ export function ObjectExplorer({
     }
     if (catalog) {
       const fetchedAt = new Date().toLocaleString();
-      setObjects(old => ({ ...old, [key]: catalog.map(o => ({ ...o, fetchedAt })) }));
+      if (!objectsRef.current[key]) {
+        objectsRef.current = { ...objectsRef.current, [key]: catalog.map(o => ({ ...o, fetchedAt })) };
+        setObjects(objectsRef.current);
+      } else if (!objectsRef.current[key].some(o => sameObject(o, object))) {
+        void loadObjects(connection, database, true, object.kind);
+      }
     } else void loadObjects(connection, database);
     revealId.current = schema ? connection.engine === "mysql" ? db : folder + ":" + object.name : column ? id + ":" + column : id;
     setSelected(revealId.current);
@@ -562,6 +578,24 @@ export function ObjectExplorer({
   return (
     <aside className="explorer" style={{ width }} onKeyDown={event => {
       if (event.key === "Escape" && searching) { setDependency(null); onFilter(""); }
+      if (!searching && event.target === treeRef.current && ["ArrowUp", "ArrowDown", "Enter", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        const index = rows.findIndex(row => row.id === selected);
+        if (event.key === "Enter") {
+          if (rows[index]) onRowClick(rows[index]);
+          return;
+        }
+        const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 :
+          Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+        if (rows[next]) {
+          setSelected(rows[next].id);
+          const tree = treeRef.current!;
+          if (next * TREE_ROW < tree.scrollTop) tree.scrollTop = next * TREE_ROW;
+          else if ((next + 1) * TREE_ROW > tree.scrollTop + tree.clientHeight) tree.scrollTop = (next + 1) * TREE_ROW - tree.clientHeight;
+        }
+        return;
+      }
       if (event.key !== "F5" && event.key !== "F2") return;
       event.stopPropagation();
       event.preventDefault();

@@ -1,11 +1,15 @@
+import { scanSql } from "./statements";
 import { quoteIdent, type EngineKind } from "../types";
 
 export type SqlCatalog = {
+  connectionId?: string;
   engine: EngineKind;
   database: string;
   databases: string[];
   tables: Array<{ schema: string; name: string; kind: string }>;
-  columns: Array<{ schema: string; table: string; name: string; dataType: string }>;
+  columns: Array<{ schema: string; table: string; name: string; dataType: string; nullable?: boolean | null }>;
+  foreignKeys?: (string | null)[][];
+  parameters?: (string | null)[][];
   routines: Array<{ schema: string; name: string; kind: string }>;
   catalogs?: Record<string, SqlCatalog>;
 };
@@ -227,7 +231,7 @@ export function emptyCatalog(engine: EngineKind): SqlCatalog {
 /** Only request databases explicitly qualified in SQL; never scan the server. */
 export function completionDatabases(sql: string, offset: number, catalog: SqlCatalog): string[] {
   if (catalog.engine === "postgres") return [];
-  const statement = locateStatement(sql, offset);
+  const statement = locateStatement(sql, offset, catalog.engine);
   if (statement.literal) return [];
   const tokens = tokenize(statement.text);
   return catalog.databases.filter((database) =>
@@ -252,10 +256,10 @@ export function buildSqlSuggestions(input: {
   snippets: SqlSnippet[];
   functions: string[];
 }): SqlSuggestion[] {
-  const located = locateStatement(input.sql, input.offset);
+  const located = locateStatement(input.sql, input.offset, input.catalog.engine);
   if (located.literal) return [];
   const before = located.text.slice(0, located.cursor);
-  const tokens = tokenize(located.text);
+  const tokens = scopedTokens(located.text, located.cursor);
   const beforeTokens = tokens.filter((token) => token.start < located.cursor);
   const completeTokens = beforeTokens.filter((token) => !(token.kind !== "symbol" && token.end >= located.cursor));
   const dotted = dottedTail(before);
@@ -268,7 +272,11 @@ export function buildSqlSuggestions(input: {
   let items: SqlSuggestion[];
   if (dotted) items = membersAfterDot(dotted.parts, clause, input.catalog, refs, word);
   else if (clause === "database") items = databases(input.catalog, word);
-  else if (clause === "table") items = tableClause(input.catalog, word, completeTokens);
+  else if (clause === "table") {
+    items = tableClause(input.catalog, word, completeTokens);
+    if (completeTokens[completeTokens.length - 1]?.upper === "JOIN")
+      items.unshift(...joinOptions(input.catalog, referencedTables(completeTokens, input.catalog), word));
+  }
   else if (clause === "routine") items = routines(input.catalog, word);
   else if (clause === "column") items = columnClause(input.catalog, refs, input.functions, word, completeTokens);
   else items = statementClause(sqlSnippets(input.catalog.engine, input.snippets), input.functions, word);
@@ -395,6 +403,40 @@ function expectLogicOp(tokens: Tok[]): boolean {
   const last = lastNonSymbol(tokens);
   if (!last) return false;
   return last.upper === "NULL";
+}
+
+function joinOptions(catalog: SqlCatalog, refs: TableRef[], word: string): SqlSuggestion[] {
+  const groups = new Map<string, SqlSuggestion>();
+  const q = (name: string) => quoteIdent(catalog.engine, name);
+  for (const ref of refs) {
+    if (ref.database && !same(ref.database, catalog.database)) continue;
+    if (refs.some(other => other !== ref && same(other.alias || other.name, ref.alias || ref.name))) continue;
+    for (const row of catalog.foreignKeys ?? []) {
+      const [fk, schema, table, column, rs, rt, rc] = row;
+      if (!fk || !schema || !table || !column || !rs || !rt || !rc) continue;
+      for (const reverse of [false, true]) {
+        if (!same(ref.schema, reverse ? rs : schema) || !same(ref.name, reverse ? rt : table)) continue;
+        const target = reverse ? table : rt;
+        if (!starts(word, target) && !starts(word, fk)) continue;
+        const path = q(reverse ? schema : rs) + "." + q(target);
+        let alias = target;
+        for (let n = 2; refs.some(r => same(r.alias || r.name, alias)); n++) alias = target + n;
+        const key = JSON.stringify([schema,table,fk,reverse,ref.alias]);
+        const condition = q(ref.alias || ref.name) + "." + q(reverse ? rc : column) + " = " + q(alias) + "." + q(reverse ? column : rc);
+        const current = groups.get(key);
+        if (current) {
+          current.insertText += " AND " + condition;
+          current.detail += " AND " + condition;
+          current.documentation = current.insertText;
+        } else {
+          const insertText = path + (alias === target ? "" : " AS " + q(alias)) + " ON " + condition;
+          groups.set(key, { label: target + " · " + fk + " · " + (ref.alias || ref.name) + (reverse ? " ←" : " →"),
+            kind: "table", filterText: target + " " + fk, insertText, documentation: insertText, detail: condition, sort: "0" + fk });
+        }
+      }
+    }
+  }
+  return [...groups.values()];
 }
 
 function tableClause(catalog: SqlCatalog, word: string, tokens: Tok[]): SqlSuggestion[] {
@@ -911,108 +953,99 @@ function tokenize(sql: string): Tok[] {
   return tokens;
 }
 
-function locateStatement(sql: string, offset: number): { text: string; cursor: number; literal: boolean } {
-  const clamped = Math.max(0, Math.min(offset, sql.length));
-  let start = 0;
-  let index = 0;
-  let lineStart = true;
-  while (index < sql.length && index < clamped) {
-    const char = sql[index];
-    if (lineStart && (char === " " || char === "\t")) {
-      index += 1;
-      continue;
-    }
-    if (lineStart && /^go\b/i.test(sql.slice(index))) {
-      start = index + 2;
-      index += 2;
-      lineStart = false;
-      continue;
-    }
-    lineStart = char === "\n";
-    if (char === "-" && sql[index + 1] === "-") {
-      while (index < sql.length && sql[index] !== "\n") index += 1;
-      continue;
-    }
-    if (char === "/" && sql[index + 1] === "*") {
-      index += 2;
-      while (index < clamped && !(sql[index] === "*" && sql[index + 1] === "/")) index += 1;
-      if (index < clamped) index = Math.min(sql.length, index + 2);
-      else return { text: "", cursor: 0, literal: true };
-      continue;
-    }
-    if (char === "'" || char === '"' || char === "`") {
-      const quote = char;
-      index += 1;
-      while (index < clamped) {
-        if (sql[index] === quote && sql[index + 1] === quote) {
-          index += 2;
-          continue;
-        }
-        if (sql[index] === quote) break;
-        index += 1;
-      }
-      if (index >= clamped) return { text: "", cursor: 0, literal: true };
-      index += 1;
-      continue;
-    }
-    if (char === "[") {
-      index += 1;
-      while (index < clamped && sql[index] !== "]") index += 1;
-      if (index >= clamped) return { text: "", cursor: 0, literal: true };
-      index += 1;
-      continue;
-    }
-    if (char === ";") {
-      start = index + 1;
-      index += 1;
-      continue;
-    }
-    if (char === "\n") lineStart = true;
-    index += 1;
+function locateStatement(sql: string, offset: number, engine: EngineKind) {
+  const { code, literal } = scanSql(sql, engine, offset);
+  const split = engine === "mssql" ? /;|^[ \t]*GO[ \t]*\r?$/gim : /;/g;
+  let start = 0, end = sql.length;
+  for (const match of code.matchAll(split)) {
+    if (match.index! >= offset) { end = match.index!; break; }
+    start = match.index! + match[0].length;
   }
-  let end = start;
-  let cursor = start;
-  let line = true;
-  while (cursor < sql.length) {
-    const char = sql[cursor];
-    if (line && (char === " " || char === "\t")) {
-      cursor += 1;
-      continue;
+  return { text: sql.slice(start, end), cursor: offset - start, literal };
+}
+
+// Keep nested SELECTs from leaking aliases into siblings or the outer query.
+function scopedTokens(text: string, cursor: number) {
+  const tokens = tokenize(text);
+  const stack: number[] = [];
+  const scopes: [number, number][] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].text === "(") stack.push(i);
+    if (tokens[i].text === ")" && stack.length) {
+      const start = stack.pop()!;
+      if (["SELECT", "WITH"].includes(tokens[start + 1]?.upper)) scopes.push([start,i]);
     }
-    if (line && /^go\b/i.test(sql.slice(cursor))) break;
-    line = false;
-    if (char === "-" && sql[cursor + 1] === "-") {
-      while (cursor < sql.length && sql[cursor] !== "\n") cursor += 1;
-      continue;
-    }
-    if (char === "/" && sql[cursor + 1] === "*") {
-      cursor += 2;
-      while (cursor < sql.length && !(sql[cursor] === "*" && sql[cursor + 1] === "/")) cursor += 1;
-      cursor = Math.min(sql.length, cursor + 2);
-      continue;
-    }
-    if (char === "'" || char === '"' || char === "`" || char === "[") {
-      const quote = char === "[" ? "]" : char;
-      cursor += 1;
-      while (cursor < sql.length) {
-        if (quote !== "]" && sql[cursor] === quote && sql[cursor + 1] === quote) {
-          cursor += 2;
-          continue;
-        }
-        if (sql[cursor] === quote) {
-          cursor += 1;
-          break;
-        }
-        cursor += 1;
-      }
-      continue;
-    }
-    if (char === ";") break;
-    if (char === "\n") line = true;
-    cursor += 1;
   }
-  end = cursor;
-  return { text: sql.slice(start, end), cursor: clamped - start, literal: false };
+  for (const start of stack) if (["SELECT","WITH"].includes(tokens[start + 1]?.upper)) scopes.push([start,tokens.length]);
+  const active = scopes.find(([a,b]) => tokens[a].start < cursor && (tokens[b]?.start ?? text.length) >= cursor);
+  const [start,end] = active ?? [-1,tokens.length];
+  const hidden = scopes.filter(([a,b]) => a > start && b <= end);
+  return tokens.filter((_,i) => i > start && i < end && !hidden.some(([a,b]) => i > a && i < b));
+}
+
+export function editorReferences(sql: string, offset: number, catalog: SqlCatalog) {
+  const part = locateStatement(sql, offset, catalog.engine);
+  return part.literal ? [] : referencedTables(scopedTokens(part.text, part.cursor), catalog);
+}
+
+export function routineSignatures(catalog: SqlCatalog, name: string, schema?: string) {
+  const groups = new Map<string, {schema: string; name: string; specific: string; parameters: {label: string}[]}>();
+  for (const [owner, routine, specific, parameter, type, value] of catalog.parameters ?? []) {
+    if (!owner || !routine || !specific || !same(name, routine) || (schema && !same(owner, schema))) continue;
+    const key = JSON.stringify([owner, routine, specific]);
+    if (!groups.has(key)) groups.set(key, {schema: owner, name: routine, specific, parameters: []});
+    const parameters = groups.get(key)!.parameters;
+    if (type) parameters.push({label: (parameter || "$" + (parameters.length + 1)) + " " + type +
+      (value == null ? "" : " = " + value)});
+  }
+  return [...groups.values()];
+}
+
+// sys.parameters omits T-SQL defaults. Mask quoted commas and comments first.
+export function parameterDefaults(source: string) {
+  const { code } = scanSql(source, "mssql");
+  const defaults = new Map<string, string>();
+  const start = code.search(/@[\w$#]+/);
+  if (start < 0 || /\bAS\s+(?:BEGIN|SELECT|RETURN|DECLARE|SET)\b/i.test(code.slice(0, start))) return defaults;
+  const header = code.slice(start).split(/\b(?:AS|RETURNS|WITH)\b/i)[0];
+  let depth = 0, field = 0;
+  for (let i = 0; i <= header.length; i++) {
+    if (header[i] === "(") depth++;
+    else if (header[i] === ")" && depth) depth--;
+    else if ((!depth && /[,)]/.test(header[i])) || i === header.length) {
+      const part = header.slice(field, i);
+      const name = part.match(/@[\w$#]+/)?.[0];
+      const equal = part.indexOf("=");
+      if (name && equal >= 0) {
+        const end = part.replace(/\s+(?:OUT|OUTPUT|READONLY)\s*$/i, "").trimEnd().length;
+        defaults.set(name.toLowerCase(), source.slice(start + field + equal + 1, start + field + end).trim());
+      }
+      field = i + 1;
+    }
+  }
+  return defaults;
+}
+
+export function callAt(sql: string, offset: number, catalog: SqlCatalog) {
+  const part = locateStatement(sql, offset, catalog.engine);
+  if (part.literal) return;
+  const tokens = tokenize(part.text.slice(0, part.cursor));
+  let depth = 0, index = 0;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const t = tokens[i];
+    if (t.text === ")") { depth++; continue; }
+    if (t.text === "(" && depth) { depth--; continue; }
+    if (depth) continue;
+    if (t.text === ",") index++;
+    const exec = ["EXEC","EXECUTE"].includes(t.upper);
+    if (t.text !== "(" && !exec) continue;
+    const parts = exec ? readQualified(tokens, i + 1).parts :
+      [tokens[i - 2]?.text === "." ? tokens[i - 3]?.text : "", tokens[i - 1]?.text].filter(Boolean);
+    const name = parts.pop();
+    if (!name) return;
+    const candidates = routineSignatures(catalog, name, parts.pop());
+    if (candidates.length) return { index, candidates };
+  }
 }
 
 function schemaNames(catalog: SqlCatalog): string[] {

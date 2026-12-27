@@ -57,7 +57,7 @@ export function SearchableSelect(props: { value: string; label?: string; options
         onChange={(event) => { setSearch(event.target.value); setHighlight(0); }}
         onBlur={() => setAnchor(null)}
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
+          if (event.key === "Escape" && anchor) {
             event.preventDefault();
             event.stopPropagation();
             setAnchor(null);

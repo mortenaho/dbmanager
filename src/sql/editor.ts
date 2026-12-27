@@ -2,8 +2,12 @@ import type { Monaco } from "@monaco-editor/react";
 import type { editor, Position, languages, CancellationToken } from "monaco-editor";
 import { format, type SqlLanguage } from "sql-formatter";
 import type { EngineKind } from "../types";
+import { scriptRoutine } from "../api";
 import {
   buildSqlSuggestions,
+  callAt,
+  editorReferences,
+  parameterDefaults,
   completionDatabases,
   emptyCatalog,
   SQL_SNIPPETS,
@@ -20,6 +24,7 @@ const engines = new WeakMap<editor.ITextModel, EngineKind>();
 let registered = false;
 let loadDatabase: ((database: string) => Promise<SqlCatalog>) | undefined;
 let pending = new Map<string, Promise<void>>();
+const defaultsByCatalog = new WeakMap<SqlCatalog, Map<string, Promise<Map<string, string>>>>();
 
 export function setSqlCatalog(next: SqlCatalog, loader?: (database: string) => Promise<SqlCatalog>) {
   catalog = next;
@@ -38,8 +43,7 @@ export function executionSql(
   const model = codeEditor?.getModel();
   const selection = codeEditor?.getSelection();
   if (!model || !selection || selection.isEmpty()) return { sql: documentSql, selected: false };
-  const text = model.getValueInRange(selection).trim();
-  if (!text) return { sql: documentSql, selected: false };
+  const text = model.getValueInRange(selection);
   return { sql: text, selected: true };
 }
 
@@ -96,6 +100,55 @@ export function insertSnippet(codeEditor: editor.IStandaloneCodeEditor, snippet:
 export function registerSqlEditor(monaco: Monaco) {
   if (registered) return;
   registered = true;
+
+  monaco.languages.registerHoverProvider("sql", {
+    provideHover(model: editor.ITextModel, position: Position) {
+      const word = model.getWordAtPosition(position);
+      if (!word) return;
+      const refs = editorReferences(model.getValue(), model.getOffsetAt(position), catalog);
+      const prefix = model.getLineContent(position.lineNumber).slice(0, word.startColumn - 1);
+      const alias = prefix.match(/([\w$]+)[\]"\x60]?\s*\.\s*[\["\x60]?$/)?.[1]?.toLowerCase();
+      const columns = catalog.columns.filter(c => c.name.toLowerCase() === word.word.toLowerCase() &&
+        refs.some(r => (!alias || (r.alias || r.name).toLowerCase() === alias) &&
+          (!r.database || r.database === catalog.database) && r.name === c.table && r.schema === c.schema));
+      if (!columns.length) return;
+      return { contents: columns.map(c => ({ value: [c.schema,c.table,c.name].join(".") + " · " + c.dataType +
+        (c.nullable == null ? " · nullability unknown" : c.nullable ? " · NULL" : " · NOT NULL") })) };
+    },
+  });
+  monaco.languages.registerSignatureHelpProvider("sql", {
+    signatureHelpTriggerCharacters: ["(", ",", " "],
+    async provideSignatureHelp(model: editor.ITextModel, position: Position, token: CancellationToken, context: languages.SignatureHelpContext) {
+      const snapshot = catalog;
+      const version = model.getVersionId();
+      const call = callAt(model.getValue(), model.getOffsetAt(position), snapshot);
+      if (!call) return;
+      const connection = snapshot.connectionId;
+      if (snapshot.engine === "mssql" && connection && call.candidates.length === 1) {
+        const routine = call.candidates[0];
+        const cache = defaultsByCatalog.get(snapshot) ?? new Map<string, Promise<Map<string, string>>>();
+        defaultsByCatalog.set(snapshot, cache);
+        if (!cache.has(routine.specific)) {
+          cache.set(routine.specific, scriptRoutine(connection, snapshot.database, routine.schema, routine.name, "procedure")
+            .then(parameterDefaults).catch(() => new Map<string, string>()));
+        }
+        const defaults = await cache.get(routine.specific)!;
+        if (token.isCancellationRequested || snapshot !== catalog || model.isDisposed() || model.getVersionId() !== version) return;
+        for (const p of routine.parameters) {
+          const value = defaults.get(p.label.split(" ")[0].toLowerCase());
+          if (value && !p.label.includes(" = ")) p.label += " = " + value;
+        }
+      }
+      return { dispose() {}, value: {
+        activeSignature: Math.min(context.activeSignatureHelp?.activeSignature ?? 0, call.candidates.length - 1),
+        activeParameter: call.index,
+        signatures: call.candidates.map(c => ({
+          label: c.schema + "." + c.name + "(" + c.parameters.map(p => p.label).join(", ") + ")",
+          parameters: c.parameters,
+        })),
+      } };
+    },
+  });
 
   monaco.languages.registerCompletionItemProvider("sql", {
     triggerCharacters: [".", " ", "("],

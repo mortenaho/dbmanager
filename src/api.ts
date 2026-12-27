@@ -112,8 +112,9 @@ export function scriptRoutine(
   schema: string,
   name: string,
   kind: string,
+  specific?: string,
 ): Promise<string> {
-  return invoke<string>("script_routine", { connectionId, database, schema, name, kind });
+  return invoke<string>("script_routine", { connectionId, database, schema, name, kind, specific });
 }
 
 export function executeSql(

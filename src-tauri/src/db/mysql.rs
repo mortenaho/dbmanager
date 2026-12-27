@@ -77,7 +77,7 @@ pub async fn list_objects(
             "SELECT table_name,
                     CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END,
                     IFNULL(DATE_FORMAT(create_time, '%Y-%m-%d %H:%i:%s'), ''),
-                    table_rows
+                    table_rows, data_length + index_length, DATE_FORMAT(update_time, '%Y-%m-%d %H:%i:%s')
              FROM information_schema.tables
              WHERE table_schema = ?
              ORDER BY table_type, table_name",
@@ -94,6 +94,8 @@ pub async fn list_objects(
             kind: cell(row, 1).unwrap_or_else(|| "table".into()),
             created: cell(row, 2).unwrap_or_default(),
             row_count: parse_row_count(cell(row, 3)),
+            size_bytes: parse_row_count(cell(row, 4)),
+            modified: cell(row, 5),
         })
         .filter(|object| !object.name.is_empty())
         .collect();
@@ -131,7 +133,7 @@ pub async fn list_all_columns(
 ) -> Result<Vec<ColumnRef>, String> {
     let rows: Vec<mysql_async::Row> = conn
         .exec(
-            "SELECT table_schema, table_name, column_name, column_type
+            "SELECT table_schema, table_name, column_name, column_type, is_nullable
              FROM information_schema.columns
              WHERE table_schema = ?
              ORDER BY table_name, ordinal_position
@@ -147,6 +149,7 @@ pub async fn list_all_columns(
             table: cell(row, 1).unwrap_or_default(),
             name: cell(row, 2).unwrap_or_default(),
             data_type: cell(row, 3).unwrap_or_default(),
+            nullable: cell(row, 4).map(|s| s == "YES"),
         })
         .filter(|column| !column.name.is_empty())
         .collect())

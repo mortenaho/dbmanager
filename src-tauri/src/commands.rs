@@ -371,6 +371,7 @@ pub async fn rename_object(
 
 #[tauri::command]
 pub async fn script_routine(
+    specific: Option<String>,
     state: State<'_, DbState>,
     connection_id: String,
     database: String,
@@ -388,6 +389,7 @@ pub async fn script_routine(
         schema.trim(),
         name.trim(),
         kind.trim(),
+        specific.as_deref(),
     )
     .await
 }

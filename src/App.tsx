@@ -55,6 +55,7 @@ import {
   OpenIcon,
   OptionsIcon,
   PlayIcon,
+  RefreshIcon,
   PlugIcon,
   MoonIcon,
   ScriptIcon,
@@ -70,6 +71,9 @@ import { AboutDialog } from "./components/AboutDialog";
 import { RenameDialog } from "./components/RenameDialog";
 import { ScriptDialog, type ScriptGenerateOptions, type ScriptPreset } from "./components/ScriptDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { PlanDialog } from "./components/PlanDialog";
+import { editorReferences, routineSignatures, type SqlCatalog } from "./sql/complete";
+import { executionRange } from "./sql/statements";
 import { ResultsPane } from "./components/ResultsPane";
 import {
   bindModelEngine,
@@ -163,7 +167,13 @@ export default function App() {
     database: string;
     object: DbObject | null;
     preset: ScriptPreset;
+    selection?: DbObject[];
   } | null>(null);
+  const [plan, setPlan] = useState<{title: string; raw: string} | null>(null);
+  const [definitionChoices, setDefinitionChoices] = useState<{label: string; open: () => void}[]>([]);
+  const [catalogRevision, refreshCatalog] = useState(0);
+  const [catalogStatus, setCatalogStatus] = useState("");
+  const catalogCache = useRef(new Map<string, SqlCatalog>());
   const [explorerReload, setExplorerReload] = useState(0);
   const [notice, setNotice] = useState("");
   const [clock, setClock] = useState(0);
@@ -245,7 +255,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (dropTarget || closePending.current) return;
+      if (dropTarget || closePending.current || plan || definitionChoices.length) return;
       if (event.key === "Escape") {
         if (restorePreview) restorePreview.decide(false);
         else if (settingsOpen) setSettingsOpen(false);
@@ -296,7 +306,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tabs, tableDesigns, designDbml, connectOpen, aboutOpen, helpOpen, createDbId, dropTarget, rename, scriptJob, historyOpen, settingsOpen, restorePreview]);
+  }, [tabs, tableDesigns, designDbml, connectOpen, aboutOpen, helpOpen, createDbId, dropTarget, rename, scriptJob, historyOpen, settingsOpen, restorePreview, plan, definitionChoices]);
 
   useEffect(() => {
     const isScriptPath = (path: string) => /\.(sql|txt|pgsql|mysql|mssql)$/i.test(path);
@@ -718,7 +728,7 @@ export default function App() {
     }
   }
 
-  async function runQuery(updateRoutines = false) {
+  async function runQuery(updateRoutines = false, mode: "default" | "current" | "all" = "default") {
     if (detailsActiveRef.current || designActiveRef.current || tableDesignRef.current) return;
     const tab = tabsRef.current.find((item) => item.id === activeRef.current);
     if (!tab || tab.running || tab.changingTransaction || transactionChanges.current.has(tab.id)) return;
@@ -731,7 +741,20 @@ export default function App() {
       showNotice("Reconnect or select an available database before running.");
       return;
     }
-    const target = executionSql(editors.current.get(tab.id), tab.sql);
+    const editor = editors.current.get(tab.id);
+    const model = editor?.getModel();
+    const position = editor?.getPosition();
+    const document = model?.getValue() ?? tab.sql;
+    const target = mode === "all" ? { sql: document, selected: false } : executionSql(editor, document);
+    const range = executionRange(target.sql, connection!.engine,
+      model && position ? model.getOffsetAt(position) : 0, mode === "current" && !target.selected);
+    if (!range) { showNotice("No executable SQL at the cursor."); return; }
+    if (range.preview && !window.confirm("Ambiguous statement boundary. Execute this entire batch?\n\n" + range.sql)) return;
+    if (mode === "current" && !target.selected) target.sql = range.sql;
+    const startLine = range.first + (target.selected ? (editor?.getSelection()?.startLineNumber ?? 1) - 1 : 0);
+    const scope = (target.selected ? "Selection" : mode === "current" ? "Current" : "Document") +
+      " · lines " + startLine + "–" + (startLine + range.last - range.first) + " · " + range.count +
+      (range.batch ? " SQL unit" : " statement") + (range.count === 1 ? "" : "s");
     const token = nextRunToken(tab.id);
     const started = Date.now();
     patchTab(tab.id, {
@@ -749,9 +772,7 @@ export default function App() {
     try {
       const response = await executeSql(tab.connectionId, tab.database, target.sql, 20000, updateRoutines, tab.transaction?.id, tab.id + ":" + token);
       if (!isCurrentRun(tab.id, token)) return;
-      if (target.selected) {
-        response.messages = [{ level: "info", text: "Executed the selected text." }, ...response.messages];
-      }
+      response.messages = [{ level: "info", text: scope }, ...response.messages];
       const failed = response.messages.some((message) => message.level === "error");
       const transportError = response.messages.find(m => m.level === "error" && connectionFailure.test(m.text));
       if (transportError) {
@@ -1419,6 +1440,7 @@ export default function App() {
     const connection = connections.find((item) => item.id === connectionId);
     const engine = connection?.engine;
     if (!connectionId || !database || !engine) {
+      setCatalogStatus("");
       setSqlCatalog(emptyCatalog(engine ?? "postgres"));
       return;
     }
@@ -1426,31 +1448,41 @@ export default function App() {
     const databases =
       database && !known.some((item) => item.toLowerCase() === database.toLowerCase()) ? [database, ...known] : known;
     let cancel = false;
-    const loadCatalog = async (target: string) => {
-      const [objects, columns] = await Promise.all([
+    const key = JSON.stringify([connectionId, database]);
+    const loadCatalog = async (target: string): Promise<SqlCatalog> => {
+      const [objects, columns, metadata] = await Promise.all([
         listObjects(connectionId, target), listAllColumns(connectionId, target),
+        invoke<ResultSet[]>("editor_metadata", { connectionId, database: target }).catch(() => null),
       ]);
       return {
-        engine, database: target, databases,
+        engine, connectionId, database: target, databases, foreignKeys: metadata?.[0]?.rows, parameters: metadata?.[1]?.rows,
         tables: objects.filter((object) => object.kind === "table" || object.kind === "view"),
         routines: objects.filter((object) => object.kind === "procedure" || object.kind === "function"),
         columns,
       };
     };
     // Clear the previous tab's metadata before any asynchronous request.
-    const initial = { ...emptyCatalog(engine), database, databases };
+    const initial = catalogCache.current.get(key) ?? { ...emptyCatalog(engine), database, databases };
+    setCatalogStatus("Refreshing catalog…");
     setSqlCatalog(initial, loadCatalog);
     loadCatalog(database)
       .then((loaded) => {
-        if (!cancel) setSqlCatalog(loaded, loadCatalog);
+        if (cancel) return;
+        catalogCache.current.set(key, loaded);
+        if (catalogCache.current.size > 12) catalogCache.current.delete(catalogCache.current.keys().next().value!);
+        setSqlCatalog(loaded, loadCatalog);
+        setCatalogStatus(!loaded.parameters || !loaded.foreignKeys || loaded.columns.length >= 4000
+          ? "Partial catalog · Ctrl+Shift+R" : "Catalog ready");
       })
       .catch(() => {
-        if (!cancel) setSqlCatalog(initial, loadCatalog);
+        if (cancel) return;
+        setSqlCatalog(initial, loadCatalog);
+        setCatalogStatus("Stale catalog · Ctrl+Shift+R");
       });
     return () => {
       cancel = true;
     };
-  }, [activeTab?.connectionId, activeTab?.database, connections, explorerReload]);
+  }, [activeTab?.connectionId, activeTab?.database, connections, explorerReload, catalogRevision]);
 
   useEffect(() => {
     for (const tab of tabs) {
@@ -1459,6 +1491,67 @@ export default function App() {
       if (model && engine) bindModelEngine(model, engine);
     }
   }, [tabs, connections]);
+
+  async function showPlan(actual: boolean) {
+    const tab = tabsRef.current.find(t => t.id === activeRef.current);
+    const connection = connectionsRef.current.find(c => c.id === tab?.connectionId);
+    if (!tab || !connection || !targetAvailable(tab, connection)) return showNotice("Choose an online database first.");
+    if (tab.transaction || tab.running || tab.changingTransaction) return showNotice("Finish the current operation or transaction first.");
+    const sql = executionSql(editors.current.get(tab.id), tab.sql).sql;
+    const destination = connection.username + "@" + connection.host + ":" + connection.port + " / " + tab.database;
+    const title = (actual ? "Actual" : "Estimated") + " plan · " + destination;
+    if (actual && !window.confirm("Actual Plan executes this SELECT on " + destination + ". Continue?\n\n" + sql)) return;
+    patchTab(tab.id, { changingTransaction: true });
+    setCatalogStatus("Loading execution plan…");
+    try {
+      const raw = await invoke<string>("query_plan", { connectionId: connection.id, database: tab.database, sql, actual });
+      setPlan({ title, raw });
+      void logEvent("info", "plan", title).catch(() => undefined);
+    } catch (reason) {
+      showNotice(title + ": " + errorText(reason));
+    } finally {
+      patchTab(tab.id, { changingTransaction: false });
+      setCatalogStatus(s => s === "Loading execution plan…" ? "" : s);
+    }
+  }
+
+  function goToDefinition(id: string) {
+    const tab = tabsRef.current.find(t => t.id === id);
+    const editor = editors.current.get(id);
+    const model = editor?.getModel(), position = editor?.getPosition();
+    if (!tab?.connectionId || !model || !position) return;
+    const connectionId = tab.connectionId, database = tab.database;
+    const catalog = catalogCache.current.get(JSON.stringify([connectionId, database]));
+    if (!catalog) return showNotice("Catalog unavailable. Refresh with Ctrl+Shift+R.");
+    const word = model.getWordAtPosition(position);
+    if (!word) return;
+    const prefix = model.getLineContent(position.lineNumber).slice(0, word.startColumn - 1);
+    const schema = prefix.match(/([\w$]+)[\]"\x60]?\s*\.\s*[\["\x60]?$/)?.[1];
+    const refs = editorReferences(model.getValue(), model.getOffsetAt(position), catalog);
+    const objects = [...catalog.tables, ...catalog.routines].filter(o =>
+      (o.name.toLowerCase() === word.word.toLowerCase() && (!schema || o.schema.toLowerCase() === schema.toLowerCase())) ||
+      (!schema && refs.some(r => r.alias && r.alias.toLowerCase() === word.word.toLowerCase() && r.name === o.name && r.schema === o.schema)));
+    const choices = objects.flatMap(object => {
+      const routine = object.kind === "procedure" || object.kind === "function";
+      const signatures = routine ? routineSignatures(catalog, object.name, object.schema) : [];
+      return (signatures.length ? signatures : [undefined]).map(signature => ({
+        label: object.kind + " " + object.schema + "." + object.name + (signature ? "(" + signature.parameters.map(p => p.label).join(", ") + ")" : ""),
+        open: async () => {
+          setDefinitionChoices([]);
+          try {
+            const sql = routine
+              ? await scriptRoutine(connectionId, database, object.schema, object.name, object.kind, signature?.specific)
+              : (await generateScript(connectionId, database, object.schema, object.name, object.kind, true, false)).sql;
+            if (!sql.trim() || !/\b(create|alter)\b/i.test(sql)) throw new Error("No definition available. Check permissions.");
+            openTab(connectionId, database, sql, object.schema + "." + object.name + ".sql");
+          } catch (reason) { showNotice(errorText(reason)); }
+        },
+      }));
+    });
+    if (choices.length === 1) void choices[0].open();
+    else if (choices.length) setDefinitionChoices(choices);
+    else showNotice("Definition not found. Check name, permissions and catalog freshness.");
+  }
 
   const beforeMount: BeforeMount = (monaco) => {
     registerSqlEditor(monaco);
@@ -1658,6 +1751,11 @@ export default function App() {
           onHover={() => setMenu("Query")}
           onDismiss={() => setMenu(null)}
           items={[
+            { label: "Estimated Plan", hint: "", icon: <PlayIcon />, disabled: editorLocked || !activeTab || activeTab.running || activeTab.changingTransaction, action: () => void showPlan(false) },
+            { label: "Actual Plan…", hint: "", icon: <PlayIcon />, disabled: editorLocked || !activeTab || activeTab.running || activeTab.changingTransaction, action: () => void showPlan(true) },
+            { label: "Refresh Catalog", hint: "Ctrl+Shift+R", icon: <RefreshIcon />, disabled: editorLocked || !activeTab?.connectionId, action: () => refreshCatalog(n => n+1) },
+            { label: "Run Current", hint: "Ctrl+Enter", icon: <PlayIcon />, disabled: editorLocked || !activeTab || activeTab.running, action: () => void runQuery(false, "current") },
+            { label: "Run All", hint: "", icon: <PlayIcon />, disabled: editorLocked || !activeTab || activeTab.running, action: () => void runQuery(false, "all") },
             { label: "Execute", hint: "F5", icon: <PlayIcon />, disabled: editorLocked || !activeTab || activeTab.running, action: () => void runQuery() },
             {
               label: "Update functions, views and procedures from script",
@@ -2147,7 +2245,13 @@ export default function App() {
                 />
               ) : details && detailsActive ? (
                 <DetailsPane
+                  key={JSON.stringify([details.connection.id, details.database, details.folder])}
                   target={details}
+                  onScript={selection => setScriptJob({ connectionId: details.connection.id, database: details.database, object: null, selection, preset: "schema" })}
+                  onRename={(object, name) => applyRename({
+                    kind: object.kind === "procedure" ? "procedure" : "table", objectKind: object.kind,
+                    connectionId: details.connection.id, database: details.database, schema: object.schema, name: object.name,
+                  }, name)}
                   actions={objectActions}
                 />
               ) : (
@@ -2175,7 +2279,10 @@ export default function App() {
                       value={tab.sql}
                       beforeMount={beforeMount}
                       onChange={(value) => patchTab(tab.id, { sql: value ?? "" })}
-                      onMount={(editor) => {
+                      onMount={(editor, monaco) => {
+                        editor.addCommand(monaco.KeyCode.F12, () => goToDefinition(tab.id));
+                        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyR, () => refreshCatalog(n => n + 1));
+                        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => void runRef.current(false, "current"));
                         editors.current.set(tab.id, editor);
                         if (tab.line > 1 || tab.column > 1) {
                           editor.setPosition({ lineNumber: tab.line, column: tab.column });
@@ -2331,6 +2438,7 @@ export default function App() {
                 ? `${activeTab.elapsedMs} ms`
                 : ""}
           </span>
+          <span title="Refresh catalog: Ctrl+Shift+R">{catalogStatus}</span>
           <span>{activeTab?.resultTarget}</span>
           <span>{activeTab && !activeTab.running ? `${rowCount.toLocaleString()} rows` : ""}</span>
           <span>
@@ -2407,6 +2515,7 @@ export default function App() {
           connectionId={scriptJob.connectionId}
           database={scriptJob.database}
           engine={connections.find((item) => item.id === scriptJob.connectionId)?.engine ?? "postgres"}
+          selection={scriptJob.selection}
           object={scriptJob.object}
           preset={scriptJob.preset}
           onCancel={() => setScriptJob(null)}
@@ -2424,6 +2533,18 @@ export default function App() {
         />
       ) : null}
       {dropActive ? <div className="drop-hint">Drop SQL script to open in a new query tab</div> : null}
+      {plan && <PlanDialog {...plan} close={() => setPlan(null)} />}
+      {definitionChoices.length > 0 && <div className="overlay front" onKeyDown={e => {
+        if (e.key === "Escape") setDefinitionChoices([]);
+      }}>
+        <div className="dialog" role="dialog" aria-label="Select definition">
+          <div className="dialog-title">Select definition</div>
+          <div className="dialog-body" style={{ maxHeight: "60vh", overflow: "auto" }}>
+            {definitionChoices.map((choice,i) => <button key={i} style={{display:"block"}} onClick={choice.open}>{choice.label}</button>)}
+          </div>
+          <div className="dialog-actions"><button autoFocus onClick={() => setDefinitionChoices([])}>Cancel</button></div>
+        </div>
+      </div>}
       {closePrompt && <div className="overlay front" onKeyDown={event => {
         event.stopPropagation();
         if (event.key === "Escape") closePrompt.decide("cancel");

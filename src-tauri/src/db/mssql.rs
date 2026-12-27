@@ -162,22 +162,25 @@ pub async fn list_objects(
     let db = quote_mssql(database);
     let sql = format!(
         "SELECT s.name, t.name, 'table', CONVERT(varchar(19), t.create_date, 120),
-                CAST((SELECT SUM(p.rows) FROM {db}.sys.partitions p WHERE p.object_id = t.object_id AND p.index_id IN (0, 1)) AS bigint)
+                CAST((SELECT SUM(p.rows) FROM {db}.sys.partitions p WHERE p.object_id = t.object_id AND p.index_id IN (0, 1)) AS bigint),
+                (SELECT SUM(a.total_pages) * 8192 FROM {db}.sys.partitions p
+                 JOIN {db}.sys.allocation_units a ON a.container_id = CASE WHEN a.type = 2 THEN p.partition_id ELSE p.hobt_id END
+                 WHERE p.object_id = t.object_id), CONVERT(varchar(19), t.modify_date, 120)
          FROM {db}.sys.tables t
          INNER JOIN {db}.sys.schemas s ON s.schema_id = t.schema_id
          WHERE t.is_ms_shipped = 0
          UNION ALL
-         SELECT s.name, v.name, 'view', CONVERT(varchar(19), v.create_date, 120), CAST(NULL AS bigint)
+         SELECT s.name, v.name, 'view', CONVERT(varchar(19), v.create_date, 120), CAST(NULL AS bigint), NULL, CONVERT(varchar(19), v.modify_date, 120)
          FROM {db}.sys.views v
          INNER JOIN {db}.sys.schemas s ON s.schema_id = v.schema_id
          WHERE v.is_ms_shipped = 0
          UNION ALL
-         SELECT s.name, p.name, 'procedure', CONVERT(varchar(19), p.create_date, 120), CAST(NULL AS bigint)
+         SELECT s.name, p.name, 'procedure', CONVERT(varchar(19), p.create_date, 120), CAST(NULL AS bigint), NULL, CONVERT(varchar(19), p.modify_date, 120)
          FROM {db}.sys.procedures p
          INNER JOIN {db}.sys.schemas s ON s.schema_id = p.schema_id
          WHERE p.is_ms_shipped = 0
          UNION ALL
-         SELECT s.name, o.name, 'function', CONVERT(varchar(19), o.create_date, 120), CAST(NULL AS bigint)
+         SELECT s.name, o.name, 'function', CONVERT(varchar(19), o.create_date, 120), CAST(NULL AS bigint), NULL, CONVERT(varchar(19), o.modify_date, 120)
          FROM {db}.sys.objects o
          INNER JOIN {db}.sys.schemas s ON s.schema_id = o.schema_id
          WHERE o.is_ms_shipped = 0 AND o.type IN ('FN', 'IF', 'TF', 'FS', 'FT')
@@ -192,6 +195,8 @@ pub async fn list_objects(
             kind: cell(row, 2).unwrap_or_else(|| "table".into()),
             created: cell(row, 3).unwrap_or_default(),
             row_count: parse_row_count(cell(row, 4)),
+            size_bytes: parse_row_count(cell(row, 5)),
+            modified: cell(row, 6),
         })
         .filter(|object| !object.name.is_empty())
         .collect())
@@ -330,7 +335,8 @@ pub async fn list_all_columns(
 ) -> Result<Vec<ColumnRef>, String> {
     let db = quote_mssql(database);
     let sql = format!(
-        "SELECT TOP (4000) TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE
+        "SELECT TOP (4000) TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE + CASE WHEN CHARACTER_MAXIMUM_LENGTH IS NULL THEN '' ELSE '(' +
+            CASE WHEN CHARACTER_MAXIMUM_LENGTH=-1 THEN 'max' ELSE CONVERT(varchar(12),CHARACTER_MAXIMUM_LENGTH) END + ')' END, IS_NULLABLE
          FROM {db}.INFORMATION_SCHEMA.COLUMNS
          ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
     );
@@ -342,6 +348,7 @@ pub async fn list_all_columns(
             table: cell(row, 1).unwrap_or_default(),
             name: cell(row, 2).unwrap_or_default(),
             data_type: cell(row, 3).unwrap_or_default(),
+            nullable: cell(row, 4).map(|s| s == "YES"),
         })
         .filter(|column| !column.name.is_empty())
         .collect())
@@ -1267,6 +1274,7 @@ fn cell(row: &tiberius::Row, index: usize) -> Option<String> {
     }
 
     try_ty!(&str, |value: &str| value.to_string());
+    try_ty!(&tiberius::xml::XmlData, |value: &tiberius::xml::XmlData| value.to_string());
     try_ty!(bool, |value: bool| if value {
         "1".into()
     } else {

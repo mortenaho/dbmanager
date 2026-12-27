@@ -487,6 +487,9 @@ export function buildTableStatements(input: {
   previousRelations: RelationDraft[];
   nextRelations: RelationDraft[];
 }): { statements: string[]; error: string; mysqlOrder?: string[] } {
+  if (input.next.some(column => column.originalName && !column.name.trim())) {
+    return { statements: [], error: "Existing columns cannot have empty names. Use Delete to remove a column." };
+  }
   const ready = usable(input.next);
   if (!ready.length) return { statements: [], error: "Add at least one column." };
   if (input.engine !== "mysql" && !input.schema.trim()) {
@@ -598,6 +601,9 @@ function validateRelations(relations: RelationDraft[], columns: Set<string>): st
     seen.add(key);
     if (!relation.refTable.trim()) return `Relationship ${name} needs a referenced table.`;
     if (!relation.columns.length) return `Relationship ${name} needs at least one column.`;
+    if ([relation.columns, relation.refColumns].some(side => new Set(side.map(name => name.trim().toLowerCase())).size !== side.length)) {
+      return `Relationship ${name} maps a column more than once.`;
+    }
     if (relation.columns.length !== relation.refColumns.length) {
       return `Relationship ${name} needs the same number of columns on both sides.`;
     }

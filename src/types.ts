@@ -62,6 +62,8 @@ export type DbObject = {
   kind: "table" | "view" | "procedure" | "function" | string;
   created?: string;
   rowCount?: number | null;
+  sizeBytes?: number | null;
+  modified?: string | null;
 };
 
 export type ColumnRef = {

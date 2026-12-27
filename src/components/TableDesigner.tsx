@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { columnErrors, compatibleTypes, parsePastedColumns } from "../sql/designerInput";
 import { SearchableSelect } from "./SearchableSelect";
 import { reorderMysqlColumns } from "../sql/columnOrder";
 import { executeSql, listColumns, listObjects } from "../api";
@@ -81,11 +82,77 @@ export function TableDesigner(props: {
   const [indexId, setIndexId] = useState("");
   const [relationId, setRelationId] = useState("");
   const [tables, setTables] = useState<DbObject[]>([]);
+  const grid = useRef<HTMLDivElement>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [paste, setPaste] = useState<string | null>(null);
+  const errors = useMemo(() => columnErrors(props.engine, rows), [rows, props.engine]);
+  const imported = useMemo(() => paste == null ? [] : parsePastedColumns(props.engine, paste, rows.map(r => r.name)), [paste, rows, props.engine]);
+  const snapshot = { rows, indexes, relations, selected, indexId, relationId };
+  type Snapshot = typeof snapshot;
+  const history = useRef({ past: [] as Snapshot[], future: [] as Snapshot[], last: snapshot, reset: true });
+  const focusStart = useRef<Snapshot | null>(null);
+  const lastInput = useRef<Element | null>(null);
+  useEffect(() => {
+    const h = history.current;
+    const prev = h.last;
+    if (h.reset) {
+      h.past = []; h.future = []; h.reset = false;
+    } else if (prev.rows !== rows || prev.indexes !== indexes || prev.relations !== relations) {
+      const field = document.activeElement;
+      if (!(field instanceof HTMLInputElement && field.type === "text" && field === lastInput.current &&
+          prev.rows.length === rows.length && prev.indexes.length === indexes.length && prev.relations.length === relations.length)) {
+        h.past.push(prev);
+        if (h.past.length > 100) h.past.shift();
+      }
+      lastInput.current = field;
+      h.future = [];
+    }
+    h.last = snapshot;
+  });
+
+  function restore(value: Snapshot) {
+    history.current.last = value;
+    lastInput.current = null;
+    setRows(value.rows); setIndexes(value.indexes); setRelations(value.relations);
+    setSelected(value.selected); setIndexId(value.indexId); setRelationId(value.relationId);
+    setError("");
+  }
+
+  function travel(redo: boolean) {
+    const h = history.current;
+    const next = (redo ? h.future : h.past).pop();
+    if (!next) return;
+    (redo ? h.past : h.future).push(snapshot);
+    restore(next);
+  }
+
+  const [focusKey, focusRow] = useState("");
+  useLayoutEffect(() => {
+    if (!focusKey) return;
+    const field = grid.current?.querySelector<HTMLInputElement>('input[data-column-key="' + focusKey + '"]');
+    field?.focus();
+    field?.select();
+    focusRow("");
+  }, [focusKey]);
+
+  function duplicateColumn() {
+    if (!current) return;
+    const stem = current.name.trim() + "_copy";
+    let name = stem;
+    for (let i = 2; rows.some(r => r.name.toLowerCase() === name.toLowerCase()); i++) name = stem + i;
+    const copy = { ...current, key: nextKey(), name, originalName: "", primaryKey: false, identity: false };
+    if (current.identity || current.primaryKey || indexes.some(i => i.unique && i.columns.includes(current.name)))
+      setError("Copied without Identity, primary key or unique indexes.");
+    setRows([...rows.slice(0, currentPosition + 1), copy, ...rows.slice(currentPosition + 1)]);
+    setSelected(copy.key);
+    focusRow(copy.key);
+  }
+
   const [refColumns, setRefColumns] = useState<string[]>([]);
 
   useEffect(() => {
     const dirty = schema.trim() !== props.schema.trim() || tableName.trim() !== props.name.trim()
-      || designSnapshot(rows.filter((row) => row.name.trim()).map(draftOf), indexes.map(indexDraft), relations.map(relationDraft))
+      || designSnapshot(rows.map(draftOf), indexes.map(indexDraft), relations.map(relationDraft))
         !== designSnapshot(previous, previousIndexes, previousRelations);
     props.onDirtyChange(dirty);
   }, [schema, tableName, rows, indexes, relations, previous, previousIndexes, previousRelations, props.schema, props.name, props.onDirtyChange]);
@@ -99,6 +166,7 @@ export function TableDesigner(props: {
   }, [sidebarWidth]);
 
   useEffect(() => {
+    history.current.reset = true;
     const base = engineTypes(props.engine);
     setSchema(props.schema);
     setTableName(props.name);
@@ -152,6 +220,7 @@ export function TableDesigner(props: {
         const loadedIndexes = parseIndexes(indexRows).map(indexRow);
         const loadedRelations = parseRelations(props.engine, relationRows).map(relationRow);
         setRows(next);
+        history.current.reset = true;
         setPrevious(loaded.map(draftOf));
         setIndexes(loadedIndexes);
         setPreviousIndexes(loadedIndexes.map(indexDraft));
@@ -188,6 +257,23 @@ export function TableDesigner(props: {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!props.active || busy || paste != null || event.isComposing) return;
+      const element = event.target as HTMLElement;
+      const text = element.matches("textarea,input:not([type=checkbox]),[contenteditable=true]");
+      if (!naming && !document.querySelector(".overlay") && element.closest(".table-design")) {
+        if (event.key === "Insert" && !event.shiftKey && !event.ctrlKey) {
+          event.preventDefault(); insertColumn(); return;
+        }
+        if (hasPrimaryMod(event) && isLetterKey(event, "d")) {
+          event.preventDefault(); duplicateColumn(); return;
+        }
+        if (!text && event.key === "Delete" && element.closest(".td-grid")) {
+          event.preventDefault(); deleteColumn(); return;
+        }
+        if (!text && hasPrimaryMod(event) && (isLetterKey(event,"z") || isLetterKey(event,"y"))) {
+          event.preventDefault(); travel(event.shiftKey || isLetterKey(event,"y")); return;
+        }
+      }
       if (props.active && hasPrimaryMod(event) && isLetterKey(event, "s")) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -208,8 +294,8 @@ export function TableDesigner(props: {
   const namedColumns = rows.map((row) => row.name.trim()).filter((name) => name !== "");
 
   useEffect(() => {
+    setRefColumns([]);
     if (!currentRelation?.refTable || !props.connectionId) {
-      setRefColumns([]);
       return;
     }
     let cancel = false;
@@ -232,6 +318,10 @@ export function TableDesigner(props: {
   }, [rows, types]);
 
   function update(key: string, patch: Partial<Row>) {
+    const original = rows.find(row => row.key === key);
+    if (patch.identity && original?.defaultValue && !window.confirm("Identity requires removing the default value. Continue?")) return;
+    if (patch.dataType && original?.defaultValue && patch.dataType !== original.dataType)
+      setError("Default preserved. Check compatibility with " + patch.dataType + ".");
     setRows((items) => {
       const next = items.map((row) => {
         if (row.key !== key) return row;
@@ -249,9 +339,9 @@ export function TableDesigner(props: {
       return next;
     });
     if (patch.name === undefined) return;
-    const from = rows.find((row) => row.key === key)?.name.trim() ?? "";
+    const from = original?.name.trim() || original?.originalName || "";
     const to = patch.name;
-    if (!from || !to.trim() || from.toLowerCase() === to.toLowerCase()) return;
+    if (!from || !to.trim() || from === to) return;
     const swap = (columns: string[]) => columns.map((column) => (column.toLowerCase() === from.toLowerCase() ? to : column));
     setIndexes((items) => items.map((item) => ({ ...item, columns: swap(item.columns) })));
     setRelations((items) => items.map((item) => ({ ...item, columns: swap(item.columns) })));
@@ -302,6 +392,7 @@ export function TableDesigner(props: {
       return next;
     });
     setSelected(row.key);
+    focusRow(row.key);
   }
 
   function addIndex() {
@@ -344,9 +435,15 @@ export function TableDesigner(props: {
   }
 
   function deleteColumn() {
-    const next = rows.filter((row) => row.key !== current?.key);
+    if (!current) return;
+    const affected = [...indexes, ...relations].filter(item => item.columns.includes(current.name));
+    if (affected.length && !window.confirm("Remove dependent indexes and relationships too?\n" + affected.map(i => i.name).join("\n"))) return;
+    setIndexes(indexes.filter(i => !affected.includes(i)));
+    setRelations(relations.filter(i => !affected.includes(i)));
+    const next = rows.filter(row => row.key !== current.key);
+    grid.current?.focus({ preventScroll: true });
     setRows(next);
-    setSelected(next[0]?.key ?? "");
+    setSelected(next[Math.min(currentPosition, next.length - 1)]?.key ?? "");
   }
 
   function startSplit(event: ReactMouseEvent) {
@@ -365,6 +462,8 @@ export function TableDesigner(props: {
   }
 
   function rememberSaved(columns: Row[]) {
+    history.current.reset = true;
+    focusStart.current = null;
     setRows((items) => items.map((row) => (row.name.trim() ? { ...row, originalName: row.name } : row)));
     setPrevious(columns.map((column) => ({ ...draftOf(column), originalName: column.name })));
     setIndexes((items) => items.map((item) => ({ ...item, originalName: item.name.trim() })));
@@ -399,7 +498,11 @@ export function TableDesigner(props: {
   }
 
   async function save(force: boolean) {
-    if (saving.current || needsReload) return;
+    if (saving.current || needsReload || paste != null) return;
+    const invalid = errors.findIndex(Boolean);
+    if (invalid >= 0) {
+      setError(errors[invalid]); setSelected(rows[invalid].key); focusRow(rows[invalid].key); return;
+    }
     const columns = rows.filter((row) => row.name.trim());
     if (!columns.length) {
       setError("Add at least one column.");
@@ -432,6 +535,21 @@ export function TableDesigner(props: {
     setError("");
     try {
       const creating = !props.name;
+      for (const relation of relations) {
+        if (!relation.refTable || !relation.columns.length || relation.columns.length !== relation.refColumns.length)
+          throw new Error("Complete the column pairs for " + relation.name);
+        if (previousRelations.some(old => JSON.stringify(old) === JSON.stringify(relationDraft(relation))) &&
+          relation.columns.every(name => previous.some(p => p.name === name && p.dataType === columns.find(c => c.name === name)?.dataType))) continue;
+        const remote = relation.refTable === name && relation.refSchema === schemaName ? columns :
+          await listColumns(props.connectionId, props.engine === "mysql" ? relation.refSchema || props.database : props.database,
+            relation.refSchema, relation.refTable);
+        relation.columns.forEach((local, i) => {
+          const left = columns.find(c => c.name === local);
+          const right = remote.find(c => c.name === relation.refColumns[i]);
+          if (!left || !right || !compatibleTypes(left.dataType, right.dataType))
+            throw new Error(relation.name + ": incompatible or missing columns " + local + " / " + relation.refColumns[i]);
+        });
+      }
       let constraint = "";
       const keysChanged = !creating && pkList(previous) !== pkList(columns);
       if (keysChanged) {
@@ -528,6 +646,11 @@ export function TableDesigner(props: {
   return (
     <div className="table-design">
       <div className="table-design-bar">
+        <button disabled={busy} onClick={() => travel(false)} title="Undo structural edit (Ctrl+Z)">Undo</button>
+        <button disabled={busy} onClick={() => travel(true)} title="Redo structural edit (Ctrl+Y)">Redo</button>
+        <button disabled={busy || !current} onClick={duplicateColumn} title="Duplicate column (Ctrl+D)">Duplicate</button>
+        <button disabled={busy} onClick={() => setPaste("")}>Paste columns</button>
+        <button aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? "Show properties" : "Hide properties"}</button>
         <button type="button" title="Set Primary Key" disabled={!current?.name.trim() || busy} onClick={() => current && toggleKey(current.key)}>
           <KeyIcon />
           <span>Primary Key</span>
@@ -588,8 +711,41 @@ export function TableDesigner(props: {
       </div>
       <div className="td-workspace">
       <div className="td-main">
-      <fieldset className="td-fields" disabled={busy}>
-      <div className="td-grid" aria-label="Table columns">
+      <fieldset className="td-fields" disabled={busy}
+        onFocusCapture={event => {
+          if (event.target instanceof HTMLInputElement) {
+            const key = event.target.closest("tr")?.dataset.columnKey;
+            focusStart.current = { ...snapshot, selected: key ?? selected };
+            lastInput.current = null;
+          }
+        }}
+        onKeyDown={event => {
+          if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+          const input = event.target as HTMLInputElement;
+          if (!(input instanceof HTMLInputElement)) return;
+          if (event.key === "Escape" && focusStart.current) {
+            event.preventDefault();
+            const past = history.current.past;
+            const last = past[past.length - 1];
+            if (last && last.rows === focusStart.current.rows && last.indexes === focusStart.current.indexes &&
+                last.relations === focusStart.current.relations) past.pop();
+            restore(focusStart.current);
+            return;
+          }
+          if (event.key === "Enter") {
+            event.preventDefault();
+            const cell = input.closest("td");
+            const next = cell?.parentElement?.nextElementSibling?.children[cell.cellIndex]?.querySelector<HTMLInputElement>("input:not(:disabled)")
+              ?? cell?.parentElement?.nextElementSibling?.querySelector<HTMLInputElement>("input");
+            if (next) next.focus();
+            else if (!cell) input.blur();
+          }
+        }}>
+      <div className="td-grid" ref={grid} tabIndex={-1} aria-label="Table columns"
+        onPaste={event => {
+          const value = event.clipboardData.getData("text/plain");
+          if (/[\t\n]/.test(value.trimEnd()) || value.includes("\t")) { event.preventDefault(); setPaste(value); }
+        }}>
         <table className="td-table">
           <thead>
             <tr>
@@ -601,7 +757,7 @@ export function TableDesigner(props: {
           </thead>
           <tbody>
             {/* Keep the same input mounted as the draft becomes a regular column. */}
-            {[...rows, draft].map((row) => row === draft ? (
+            {[...rows, draft].map((row, index) => row === draft ? (
               <tr key={row.key} className="td-new-row">
                 <td className="td-gutter">*</td>
                 <td><input aria-label="New column name" value=""
@@ -618,14 +774,15 @@ export function TableDesigner(props: {
               <tr key={row.key}
                 data-column-key={row.key}
                 className={[row.key === current?.key ? "selected" : "", dropTarget?.key === row.key ? (dropTarget.after ? "td-drop-after" : "td-drop-before") : ""].join(" ")}
-                onMouseDown={() => setSelected(row.key)}>
+                onFocus={() => setSelected(row.key)} onMouseDown={() => setSelected(row.key)}>
                 <td className="td-gutter">
-                  <button type="button" className="td-row-handle"
+                  <button type="button" tabIndex={-1} className="td-row-handle"
                     aria-label={`Select or drag ${row.name || "column"}`} title="Drag to reorder columns. Use Move Up / Move Down for keyboard access."
                     onClick={() => setSelected(row.key)}
                     onPointerDown={(event) => {
                       if (busy || event.button !== 0 || !row.name.trim()) return;
                       event.preventDefault();
+                      event.currentTarget.focus();
                       dragRef.current = { key: row.key, pointerId: event.pointerId, startY: event.clientY, moved: false };
                       event.currentTarget.setPointerCapture(event.pointerId);
                       setSelected(row.key);
@@ -666,9 +823,17 @@ export function TableDesigner(props: {
                   <input
                     value={row.name}
                     data-column-key={row.key}
+                    aria-invalid={!!errors[index]} title={errors[index] || row.name}
                     aria-label="Column Name"
                     onChange={(event) => update(row.key, { name: event.target.value })}
                   />
+                  {errors[index] && <small className="td-invalid">{errors[index]}</small>}
+                  <span className="td-flags">
+                    {row.primaryKey && <b title="Primary key" style={{ color: "#bc8900" }}>PK </b>}
+                    {relations.some(r => r.columns.includes(row.name)) && <b title="Foreign key" style={{ color: "#2685d0" }}>FK </b>}
+                    {indexes.some(i => i.unique && i.columns.includes(row.name)) && <b title="Unique index">UQ </b>}
+                    {row.identity && <b title="Identity column">ID</b>}
+                  </span>
                 </td>
                 <td>
                   <SearchableSelect value={row.dataType} label={formatColumnType(row)} options={knownTypes}
@@ -688,8 +853,9 @@ export function TableDesigner(props: {
           </tbody>
         </table>
       </div>
-      <div className="splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize table properties" onMouseDown={startSplit} />
+      {!collapsed && <><div className="splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize table properties" onMouseDown={startSplit} />
       <div className="td-props" style={{ width: sidebarWidth }}>
+        <div className="td-caption">{current?.name || "Select or add a column"}</div>
         <div className="td-tabs">
           <button type="button" className={pane === "column" ? "active" : ""} onClick={() => setPane("column")}>
             <TableIcon size={14} />
@@ -860,7 +1026,7 @@ export function TableDesigner(props: {
         ) : null}
         {pane === "column" && current ? (
           <>
-            <div className="td-group">(General)</div>
+            <details open><summary className="td-group">General</summary>
             <Property label="(Name)">
               <input value={current.name} onChange={(event) => update(current.key, { name: event.target.value })} />
             </Property>
@@ -870,23 +1036,27 @@ export function TableDesigner(props: {
             </Property>
             <Property label="Length">
               <input
+                type="number" min={0} step={1} aria-label="Column length"
+                placeholder={props.engine === "mssql" ? "MAX where supported" : "Length"}
                 value={sizedType(current.dataType) ? String(current.length || "") : ""}
                 disabled={!sizedType(current.dataType)}
-                onChange={(event) => update(current.key, { length: Number(event.target.value.replace(/[^\d]/g, "")) || 0 })}
+                onChange={(event) => update(current.key, { length: Number(event.target.value) })}
               />
             </Property>
             <Property label="Precision">
               <input
+                type="number" min={1} step={1} aria-label="Column precision"
                 value={decimalType(current.dataType) ? String(current.precision || "") : ""}
                 disabled={!decimalType(current.dataType)}
-                onChange={(event) => update(current.key, { precision: Number(event.target.value.replace(/[^\d]/g, "")) || 0 })}
+                onChange={(event) => update(current.key, { precision: Number(event.target.value) })}
               />
             </Property>
             <Property label="Scale">
               <input
+                type="number" min={0} step={1} aria-label="Column scale"
                 value={decimalType(current.dataType) ? String(current.scale || "") : ""}
                 disabled={!decimalType(current.dataType)}
-                onChange={(event) => update(current.key, { scale: Number(event.target.value.replace(/[^\d]/g, "")) || 0 })}
+                onChange={(event) => update(current.key, { scale: Number(event.target.value) })}
               />
             </Property>
             <Property label="Allow Nulls">
@@ -941,7 +1111,7 @@ export function TableDesigner(props: {
                 onChange={(event) => update(current.key, { comment: event.target.value })}
               />
             </Property>
-            <div className="td-group">Identity Specification</div>
+            </details><details open><summary className="td-group">Identity Specification</summary>
             <Property label="(Is Identity)">
               <select
                 value={current.identity ? "yes" : "no"}
@@ -966,11 +1136,36 @@ export function TableDesigner(props: {
                 onChange={(event) => update(current.key, { seed: Number(event.target.value.replace(/[^\d]/g, "")) || 1 })}
               />
             </Property>
+            </details>
           </>
         ) : null}
-      </div>
+      </div></>}
       </fieldset>
+      {paste != null && <div className="overlay front" onKeyDown={e => {
+        e.stopPropagation(); if (e.key === "Escape") setPaste(null);
+      }}>
+        <div role="dialog" aria-label="Paste columns" className="dialog" style={{ width: "min(680px, 94vw)" }}>
+          <div className="dialog-title">Append columns · {paste ? imported.length : 0} rows</div>
+          <div className="dialog-body">
+            <label>Paste tab-separated Name, Type, Nullable (Yes/No)
+              <textarea autoFocus value={paste} rows={5} style={{width:"100%"}} onChange={e => setPaste(e.target.value)} />
+            </label>
+            <div style={{maxHeight:"35vh",overflow:"auto"}}>
+              {paste && imported.map((r,i) => <div key={i}>{i+1}. {r.name} · {formatColumnType(r)} · {r.nullable ? "NULL" : "NOT NULL"} <span className="td-invalid">{r.error}</span></div>)}
+            </div>
+          </div>
+          <div className="dialog-actions">
+            <button onClick={() => setPaste(null)}>Cancel</button>
+            <button disabled={!paste || imported.some(r => r.error)} onClick={() => {
+              const added = imported.map(({error: _, ...r}) => ({...blankRow(r.dataType), ...r}));
+              setRows([...rows, ...added]); setSelected(added[0].key);
+              setPaste(null); focusRow(added[0].key);
+            }}>Append columns</button>
+          </div>
+        </div>
+      </div>}
       <div className="td-status" role="status">
+        {errors.some(Boolean) && <span className="td-invalid">{errors.filter(Boolean).length} errors</span>}
         <span>{rows.filter((row) => row.name.trim()).length} columns</span>
         <span>{current?.name ? `${current.name} · ${formatColumnType(current)}` : "Enter a column name in the last row to add a column."}</span>
         <span>Drag row selectors to reorder · Ctrl+S to save</span>
@@ -1082,11 +1277,8 @@ function fromInfo(name: string, dataType: string, nullable: boolean, primaryKey:
   };
 }
 
-let rowSerial = 1;
-
 function nextKey(): string {
-  rowSerial += 1;
-  return `c${rowSerial}`;
+  return crypto.randomUUID();
 }
 
 function Property(props: { label: string; children: ReactNode }) {

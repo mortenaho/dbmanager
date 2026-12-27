@@ -1,5 +1,6 @@
 mod ask;
 mod commands;
+mod editor;
 mod db;
 mod history;
 mod model;
@@ -52,6 +53,8 @@ pub fn run() {
             commands::begin_manual,
             commands::finish_manual,
             commands::execute_sql,
+            editor::editor_metadata,
+            editor::query_plan,
             commands::cancel_sql,
             commands::rollback_history,
             commands::parse_sql,

@@ -386,6 +386,7 @@ pub async fn script_routine(
     schema: &str,
     name: &str,
     kind: &str,
+    specific: Option<&str>,
 ) -> Result<String, String> {
     if database.is_empty() {
         return Err("Choose a database first.".into());
@@ -404,7 +405,7 @@ pub async fn script_routine(
     match conn {
         EngineConn::Postgres(clients) => {
             let client = postgres::ensure(clients, creds, database).await?;
-            postgres::script_routine(client, &schema, &name, kind).await
+            postgres::script_routine(client, &schema, &name, kind, specific).await
         }
         EngineConn::Mysql(conn) => mysql::script_routine(conn, database, &name, kind).await,
         EngineConn::Mssql(client) => mssql::script_routine(client, database, &schema, &name).await,
@@ -721,6 +722,7 @@ async fn script_object(
                 &object.schema,
                 &object.name,
                 &object.kind,
+                None,
             )
             .await?;
             match creds.engine {
