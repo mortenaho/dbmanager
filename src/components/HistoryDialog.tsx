@@ -328,7 +328,8 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
                               messages={[]}
                               activePane="results"
                               onPane={() => undefined}
-                              onExport={(format) => onExport(format, { ...detail, resultSets: changeSets(detail) })}
+                              engine={detail.engine as EngineKind}
+                              onExport={(format, index) => onExport(format, { ...detail, resultSets: changeSets(detail).filter((_,i) => index == null || i === index) })}
                             />
                           </div>
                         )
@@ -338,7 +339,8 @@ export function HistoryDialog({ version, onClose, onOpenSettings, onOpenQuery, o
                           messages={detail.messages}
                           activePane={pane}
                           onPane={setPane}
-                          onExport={(format) => onExport(format, detail)}
+                          engine={detail.engine as EngineKind}
+                          onExport={(format, index) => onExport(format, { ...detail, resultSets: detail.resultSets.filter(s => s.columns.length).filter((_,i) => index == null || i === index) })}
                         />
                       )}
                     </div>

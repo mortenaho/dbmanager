@@ -236,5 +236,27 @@
 .td-props summary.td-group { cursor: pointer; display: list-item; line-height: 26px; }
 .td-props .td-caption { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .td-grid input { scroll-margin-block: 36px; }
+.results .grid-block { min-height: 155px; }
+.result-tools { display: flex; flex: none; gap: 8px; height: 28px; overflow-x: auto; white-space: nowrap; }
+.result-tools strong { color: var(--text); }
+.result-tools button, .result-tabs select { background: var(--panel); color: var(--text); border: 1px solid var(--border); padding: 1px 6px; }
+.result-tools button[aria-pressed=true] { background: var(--selection); }
+.result-filters input { box-sizing: border-box; flex: none; border: 1px solid var(--grid-line); background: var(--panel); color: var(--text); }
+.frozen .grid-row > :first-child { position: sticky; left: 0; z-index: 3; }
+.frozen .grid-row > :nth-child(2) { position: sticky; left: 46px; z-index: 2; box-shadow: 2px 0 var(--grid-line); }
+.frozen .grid-row:not(.head) > :nth-child(2):not(.selected) { background: var(--panel); }
+.frozen .grid-row.head > :nth-child(2):not(.selected) { background: var(--ssms-chrome); }
+.result-stats { margin-left: 14px; color: var(--text); }
+.grid-block .affected { white-space: nowrap; overflow-x: auto; }
+.ssms .dialog.result-dialog { width: min(760px, 94vw); }
+.result-dialog .result-value { height: 56vh; overflow: auto; user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); }
+.result-dialog summary { cursor: pointer; }
+.result-mapping { max-height: 60vh; overflow: auto; }
+.result-mapping > :is(label,div) { display: grid; grid-template-columns: minmax(100px,1fr) minmax(120px,2fr) minmax(80px,1fr); gap: 8px; margin-block: 6px; overflow-wrap: anywhere; }
+.result-mapping :is(input,select) { min-width: 0; }
+.result-export { z-index: 10000; }
+.results .result-tabs { overflow-x: auto; overflow-y: hidden; }
+.result-tabs > :is(button,select) { flex-shrink: 0; }
+.result-mapping select { max-width: 100%; }
 .history-filters input:not([type=checkbox]) { display: block; width: 135px; }
 .history-filters :is(input, select, button) { color: inherit; background: var(--cffffff); border: 1px solid var(--c7a7a7a); padding: 3px; }

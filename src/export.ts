@@ -2,7 +2,7 @@ import type { ResultSet } from "./types";
 
 export function resultsToJson(sets: ResultSet[]): string {
   const tables = sets.filter((set) => set.columns.length > 0).map(tableObjects);
-  const body = tables.length === 1 ? tables[0] : tables;
+  const body = tables.length === 1 ? tables[0] : Object.fromEntries(tables.map((rows,i) => ["Results " + (i + 1), rows]));
   return `${JSON.stringify(body, null, 2)}\n`;
 }
 
@@ -30,7 +30,7 @@ export function resultsToXlsx(sets: ResultSet[]): Uint8Array {
 function tableObjects(set: ResultSet): Array<Record<string, string | number | null>> {
   const keys = uniqueKeys(set.columns);
   return set.rows.map((row) => {
-    const record: Record<string, string | number | null> = {};
+    const record: Record<string, string | number | null> = Object.create(null);
     keys.forEach((key, index) => {
       record[key] = jsonValue(row[index] ?? null);
     });
@@ -38,13 +38,14 @@ function tableObjects(set: ResultSet): Array<Record<string, string | number | nu
   });
 }
 
-function uniqueKeys(columns: string[]): string[] {
-  const seen = new Map<string, number>();
+export function uniqueKeys(columns: string[]): string[] {
+  const seen = new Set<string>();
   return columns.map((column, index) => {
     const base = column.trim() || `column_${index + 1}`;
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    return count === 0 ? base : `${base}_${count + 1}`;
+    let name = base;
+    for (let i = 2; seen.has(name); i++) name = base + "_" + i;
+    seen.add(name);
+    return name;
   });
 }
 
@@ -52,7 +53,7 @@ function jsonValue(value: string | null): string | number | null {
   if (value === null) return null;
   if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value)) {
     const number = Number(value);
-    if (Number.isFinite(number)) return number;
+    if (Number.isFinite(number) && String(number) === value && value.replace(/\D/g, "").length <= 15) return number;
   }
   return value;
 }
@@ -79,7 +80,8 @@ function cellXml(value: string | null, column: number, row: number, header: bool
   if (!header && value === null) return `<c r="${ref}"/>`;
   const number = !header && value !== null ? jsonValue(value) : value ?? "";
   if (typeof number === "number") return `<c r="${ref}"><v>${number}</v></c>`;
-  const text = xmlText(String(number)).slice(0, 32767);
+  if (String(number).length > 32767) throw new Error("Excel cell " + ref + " exceeds 32,767 characters. Export JSON instead.");
+  const text = xmlText(String(number));
   const space = text !== text.trim() ? ` xml:space="preserve"` : "";
   return `<c r="${ref}" t="inlineStr"><is><t${space}>${text}</t></is></c>`;
 }

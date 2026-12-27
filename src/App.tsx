@@ -2,7 +2,7 @@ import { moveTab, retainedTabs, selectPane, togglePin, type Split } from "./sql/
 import { collectDrafts, parseDrafts } from "./sql/drafts";
 import { invoke } from "./loading";
 import { LoadingIndicator } from "./components/LoadingIndicator";
-import { resultsToJson, resultsToXlsx } from "./export";
+import { invoke as exportInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Editor, { type BeforeMount, type OnMount } from "@monaco-editor/react";
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
@@ -169,6 +169,8 @@ export default function App() {
     preset: ScriptPreset;
     selection?: DbObject[];
   } | null>(null);
+  const exportControl = useRef<AbortController | null>(null);
+  const [exportProgress, setExportProgress] = useState<{label:string; percent:number; committing?:boolean} | null>(null);
   const [plan, setPlan] = useState<{title: string; raw: string} | null>(null);
   const [definitionChoices, setDefinitionChoices] = useState<{label: string; open: () => void}[]>([]);
   const [catalogRevision, refreshCatalog] = useState(0);
@@ -565,6 +567,7 @@ export default function App() {
   } | null>(null);
   const closePending = useRef(false);
   async function canClose(include: (id: string) => boolean, exiting = false) {
+    if (exiting && exportControl.current) { showNotice("Finish or cancel the export first."); return false; }
     if (closePending.current) return false;
     const closing = tabs.filter(tab => include(tab.id));
     if (closing.some(tab => tab.transaction || tab.changingTransaction)) {
@@ -763,6 +766,7 @@ export default function App() {
       operationId: tab.id + ":" + token,
       resultTarget: connection?.username + "@" + connection?.host + ":" + connection?.port + " / " + tab.database,
       fullResults: undefined,
+      resultEngine: connection?.engine,
       runStartedAt: started,
       messages: [],
       resultSets: [],
@@ -783,7 +787,7 @@ export default function App() {
       patchTab(tab.id, {
         running: false,
         runStartedAt: null,
-        fullResults: response.resultSets.some(s => s.rows.length > 5000) && !response.resultSets.some(s => s.truncated)
+        fullResults: response.resultSets.some(s => s.rows.length > 5000 && !s.truncated)
           ? response.resultSets : undefined,
         resultSets: response.resultSets.map(s => s.rows.length > 5000 ? { ...s, rows: s.rows.slice(0, 5000), truncated: true } : s),
         messages: response.messages,
@@ -1025,7 +1029,6 @@ export default function App() {
     fileName: string,
     contents: string | Uint8Array,
     filter: { name: string; extensions: string[] },
-    onPath?: (path: string) => void,
   ): Promise<"saved" | "cancelled"> {
     const tauri = "__TAURI_INTERNALS__" in window || "__TAURI__" in window;
     if (!tauri) {
@@ -1039,7 +1042,6 @@ export default function App() {
       link.download = fileName;
       link.click();
       URL.revokeObjectURL(url);
-      onPath?.(fileName);
       return "saved";
     }
     const path = await invoke<string | null>("plugin:dialog|save", {
@@ -1054,7 +1056,6 @@ export default function App() {
     } else {
       await invoke("write_binary_file", { path, contentsBase64: bytesToBase64(contents) });
     }
-    onPath?.(path);
     return "saved";
   }
 
@@ -1151,42 +1152,78 @@ export default function App() {
   }
 
   async function exportSets(format: "xlsx" | "json", sets: ResultSet[], title: string) {
-    const grids = sets.filter((set) => set.columns.length > 0);
-    if (grids.length === 0) {
-      showNotice("There is no result set to save.");
-      return;
-    }
-    if (grids.some(grid => grid.truncated) && !window.confirm(
-      "Some results were truncated. Export only the " + grids.reduce((sum, grid) => sum + grid.rows.length, 0) + " loaded rows?"
-    )) return;
-    const base = (title || "results").replace(/\.sql$/i, "").replace(/[\\/:*?"<>|]/g, "_") || "results";
+    if (exportControl.current) return;
+    const grids = sets.filter(set => set.columns.length);
+    if (!grids.length) return showNotice("There is no result set to save.");
+    const count = grids.reduce((sum,g) => sum + g.rows.length, 0);
+    if (grids.some(g => g.truncated) && !window.confirm("Partial results. Export only the " + count + " loaded rows across " + grids.length + " result sets?")) return;
+    const name = (title.replace(/\.sql$/i, "").replace(/[\\/:*?"<>|]/g, "_") || "results") + "." + format;
+    const filter = { name: format === "json" ? "JSON" : "Excel workbook", extensions: [format] };
+    const controller = new AbortController();
+    const signal = controller.signal;
+    exportControl.current = controller;
+    const id = crypto.randomUUID();
+    let staged = false;
+    let worker: Worker | undefined;
     try {
-      let destination = "";
-      const savedPath = (path: string) => { destination = path; };
-      const saved =
-        format === "json"
-          ? await saveFile(`${base}.json`, resultsToJson(grids), { name: "JSON", extensions: ["json"] }, savedPath)
-          : await saveFile(`${base}.xlsx`, resultsToXlsx(grids), { name: "Excel workbook", extensions: ["xlsx"] }, savedPath);
-      if (saved === "saved") {
-        showNotice(grids.reduce((sum, grid) => sum + grid.rows.length, 0) + " rows saved to " + destination);
-        void logEvent("info", "export", `Saved results as ${format.toUpperCase()}.`).catch(() => undefined);
+      const desktop = "__TAURI_INTERNALS__" in window || "__TAURI__" in window;
+      const path = desktop ? await invoke<string | null>("plugin:dialog|save", {
+        options: {defaultPath:name, filters:[filter]},
+      }) : name;
+      if (!path) return;
+      setExportProgress({label:"Preparing " + count.toLocaleString() + " rows · " + grids.length + " result sets", percent:0});
+      const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+        worker = new Worker(new URL("./results.worker.ts", import.meta.url), {type:"module"});
+        signal.addEventListener("abort", () => reject(new Error("Cancelled")), {once:true});
+        worker.onerror = event => reject(new Error(event.message || "Export worker failed."));
+        worker.onmessage = ({data}) => data.error ? reject(new Error(data.error)) : resolve(data.bytes);
+        worker.postMessage({format, grids});
+      });
+      worker?.terminate();
+      if (signal.aborted) return;
+      if (desktop) {
+        const chunk = 512 * 1024;
+        for (let offset = 0; offset < bytes.length; offset += chunk) {
+          if (signal.aborted) return;
+          const part = bytes.subarray(offset, offset + chunk);
+          await exportInvoke("export_chunk", {id, path: offset === 0 ? path : undefined, data: bytesToBase64(part)});
+          staged = true;
+          setExportProgress({label: "Writing " + name, percent: Math.floor(98 * (offset + part.length) / bytes.length)});
+        }
+        if (signal.aborted) return;
+        setExportProgress({label:"Finalizing " + name,percent:99,committing:true});
+        await exportInvoke("export_chunk", {id, finish:true});
+        staged = false;
+      } else {
+        await saveFile(name, bytes, filter);
       }
+      showNotice(count.toLocaleString() + (desktop ? " rows saved to " : " rows prepared for download: ") + path);
+      void logEvent("info", "export", "Exported " + count + " rows as " + format.toUpperCase()).catch(() => undefined);
     } catch (reason) {
-      showNotice(errorText(reason));
+      if (!signal.aborted) showNotice("Export failed: " + errorText(reason));
+    } finally {
+      worker?.terminate();
+      if (staged) await exportInvoke("export_chunk", {id}).catch(() => undefined);
+      if (signal.aborted) showNotice("Export cancelled.");
+      exportControl.current = null;
+      setExportProgress(null);
     }
   }
 
-  function exportResults(format: "xlsx" | "json") {
+  function exportResults(format: "xlsx" | "json", index?: number) {
     if (!activeTab) return;
-    if (activeTab.fullResults) {
-      const total = activeTab.fullResults.reduce((n, s) => n + s.rows.length, 0);
-      if (window.confirm("The grid is limited to 5,000 rows per result. Export all " + total +
-        " captured rows? Choose Cancel to review the limited export instead.")) {
-        void exportSets(format, activeTab.fullResults, activeTab.title);
+    const scope = (sets: ResultSet[]) => sets.filter(s => s.columns.length).filter((_,i) => index == null || i === index);
+    const limited = scope(activeTab.resultSets);
+    const title = index == null ? activeTab.title : activeTab.title.replace(/\.sql$/i, "") + "-result-" + (index + 1);
+    if (activeTab.fullResults && limited.some(g => g.truncated) && scope(activeTab.fullResults).every(g => !g.truncated)) {
+      const full = scope(activeTab.fullResults);
+      const total = full.reduce((n, s) => n + s.rows.length, 0);
+      if (window.confirm("Export all " + total + " captured rows? Choose Cancel to review the limited export instead.")) {
+        void exportSets(format, full, title);
         return;
       }
     }
-    void exportSets(format, activeTab.resultSets, activeTab.title);
+    void exportSets(format, limited, title);
   }
 
   async function clearSavedHistory() {
@@ -2374,7 +2411,8 @@ export default function App() {
                         }
                         onCancel={() => void cancelQuery()}
                         onPane={(pane) => patchTab(activeTab.id, { activePane: pane })}
-                        onExport={(format) => void exportResults(format)}
+                        engine={activeTab.resultEngine ?? activeConnection?.engine}
+                        onExport={exportResults}
                       />
                     </div>
                   ) : null}
@@ -2533,6 +2571,21 @@ export default function App() {
         />
       ) : null}
       {dropActive ? <div className="drop-hint">Drop SQL script to open in a new query tab</div> : null}
+      {exportProgress && <div className="overlay front result-export" onKeyDown={e => {
+        e.stopPropagation();
+        if (e.key === "Escape" && !exportProgress.committing) exportControl.current?.abort();
+      }}>
+        <div className="dialog" role="dialog" aria-label="Export results">
+          <div className="dialog-title">Export results</div>
+          <div className="dialog-body">
+            <p role="status">{exportProgress.label}</p>
+            <progress style={{width:"100%"}} max={100} value={exportProgress.percent || undefined} />
+          </div>
+          <div className="dialog-actions">
+            <button autoFocus disabled={exportProgress.committing} onClick={() => exportControl.current?.abort()}>Cancel</button>
+          </div>
+        </div>
+      </div>}
       {plan && <PlanDialog {...plan} close={() => setPlan(null)} />}
       {definitionChoices.length > 0 && <div className="overlay front" onKeyDown={e => {
         if (e.key === "Escape") setDefinitionChoices([]);

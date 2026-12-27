@@ -567,7 +567,7 @@ pub fn write_binary_file(path: String, contents_base64: String) -> Result<(), St
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     fn value(byte: u8) -> Result<u8, String> {
         match byte {
             b'A'..=b'Z' => Ok(byte - b'A'),

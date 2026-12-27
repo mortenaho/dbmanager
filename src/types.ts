@@ -165,6 +165,7 @@ export type QueryTab = {
   cancelling?: boolean;
   operationId?: string;
   resultTarget?: string;
+  resultEngine?: EngineKind;
   fullResults?: ResultSet[];
   savedSql: string | null;
   filePath?: string;

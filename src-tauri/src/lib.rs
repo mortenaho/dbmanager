@@ -1,6 +1,7 @@
 mod ask;
 mod commands;
 mod editor;
+mod result_export;
 mod db;
 mod history;
 mod model;
@@ -16,6 +17,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(DbState::default())
+        .manage(result_export::Pending::default())
         .setup(|app| {
             app.manage(history::open_app(app.handle())?);
             if let Some(window) = app.get_webview_window("main") {
@@ -50,6 +52,7 @@ pub fn run() {
             commands::write_text_file,
             commands::read_text_file,
             commands::write_binary_file,
+            result_export::export_chunk,
             commands::begin_manual,
             commands::finish_manual,
             commands::execute_sql,

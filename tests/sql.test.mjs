@@ -206,6 +206,59 @@ test("MySQL reordering validates metadata and handles escaped identifiers and co
   assert.throws(() => reorderMysqlColumns("db", "t", ["c"], ""), /definitions could not be read/);
 });
 const { dropObjectSql } = load(resolve(root, "src/types.ts"));
+const { copyText, selectionStats, localRows, inferType } = load(resolve(root, "src/sql/resultGrid.ts"));
+const { resultsToJson, resultsToXlsx } = load(resolve(root, "src/export.ts"));
+const results = {
+  columns: ["n", "label", "label", "label_2"],
+  rows: [["0", "سلام,\n\"x\"", "", "=1+1"], ["10", "O'Brien", "a|b", "9007199254740993"], [null, "other", null, ""]]
+};
+const numbers = { rows: [0,1,2], cols: [0] };
+
+test("selection statistics ignore blanks, keep zero and avoid floating point rounding", () => {
+  assert.deepEqual(selectionStats(results, numbers), {count:3, numbers:2, sum:"10", average:"5"});
+  assert.equal(selectionStats(results, {rows:[0,2], cols:[2]}).average, "—");
+  assert.equal(selectionStats({rows:[["9007199254740993.1"],["0.2"],["-1"]]}, numbers).sum, "9007199254740992.3");
+  assert.equal(selectionStats({rows:[["1e-2"],["2e-2"],["0"]]}, numbers).average, "0.01");
+});
+
+test("sparse clipboard output does not leak adjacent cells and escapes delimiters", () => {
+  const pick = { rows:[0,1], cols:[0,1,2], sparse:new Map([[0,new Set([1])],[1,new Set([0,2])]]) };
+  assert.deepEqual(JSON.parse(copyText(results, pick, "JSON")), [{label:results.rows[0][1]}, {n:"10",label_2:"a|b"}]);
+  assert.equal(copyText(results, pick, "CSV"), 'n,label,label_2\r\n,"سلام,\n""x""",\r\n10,,a|b');
+  assert.ok(copyText(results, pick, "Markdown").includes("a\\|b"));
+  assert.deepEqual(selectionStats(results,pick), {count:3,numbers:1,sum:"10",average:"10"});
+});
+
+test("mapped INSERT and C# preserve escaping, nulls and numeric values", () => {
+  const pick = {rows:[1,2],cols:[0,1]};
+  const map = {engine:"mssql",schema:"dbo",table:"a]b",names:["id","label"],types:["long","string"]};
+  assert.throws(() => copyText(results,pick,"INSERT"));
+  assert.throws(() => copyText(results,pick,"INSERT",{...map,table:""}));
+  const sql = copyText(results,pick,"INSERT",map);
+  assert.ok(sql.includes("[dbo].[a]]b] ([id], [label]) VALUES (N'10', N'O''Brien')"));
+  assert.ok(sql.includes("VALUES (NULL, N'other')"));
+  const cs = copyText(results,pick,"C# Object",map);
+  assert.ok(cs.includes("(long?)10L") && cs.includes("(long?)null"));
+  assert.equal(inferType(["001","2"]), "string");
+});
+
+test("numeric and chronological grid sorting is local, stable and composable", () => {
+  const set = { rows:[["10","a","2026-03-01T04:00:00Z"],["2","abc","2026-03-01T05:00:00+03:30"],["12","b","2026-02-01"]] };
+  assert.deepEqual(localRows(set, {1:"A"}, {col:0,dir:1}).map(r=>r[0]), ["2","10"]);
+  assert.deepEqual(localRows(set, {1:"a",0:"1"}, null), [set.rows[0]]);
+  assert.deepEqual(localRows(set, {}, {col:2,dir:1}).map(r=>r[0]), ["12","2","10"]);
+  assert.equal(set.rows[0][0], "10");
+});
+
+test("multi-result exports name grids, preserve duplicate headers and never emit formula cells", () => {
+  const sets = [results,{columns:[],rows:[]},results];
+  const json = JSON.parse(resultsToJson(sets));
+  assert.deepEqual(Object.keys(json), ["Results 1","Results 2"]);
+  assert.equal(json["Results 1"][1].label_2_2, "9007199254740993");
+  const book = new TextDecoder().decode(resultsToXlsx(sets));
+  assert.ok(book.includes('name="Results 2"') && book.includes("<t>=1+1</t>") && !book.includes("<f>"));
+  assert.throws(() => resultsToXlsx([{columns:["text"],rows:[["x".repeat(32768)]]}]), /JSON/);
+});
 const { executionRange } = load(resolve(root, "src/sql/statements.ts"));
 const { callAt } = load(resolve(root, "src/sql/complete.ts"));
 
