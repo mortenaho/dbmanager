@@ -410,25 +410,41 @@ pub fn insert_backups(tx: &Connection, id: i64, backups: &[NewBackup]) -> Result
     Ok(())
 }
 
+pub fn masking_columns(conn: &Connection, names: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    if let Some(names) = names {
+        if names.iter().any(|name| name.trim().is_empty()) {
+            return Err("A masking column name cannot be empty.".into());
+        }
+        let value = serde_json::to_string(&names).map_err(|e| e.to_string())?;
+        put_setting(conn, "masking_columns", &value)?;
+        return Ok(names);
+    }
+    let raw = setting_text(conn, "masking_columns")?;
+    if raw.is_empty() { return Ok(Vec::new()); }
+    serde_json::from_str(&raw).map_err(|_| "Cannot read masking settings.".into())
+}
+
 pub fn record_query(
     conn: &Connection,
     record: QueryRecord<'_>,
     backups: &[NewBackup],
 ) -> Result<i64, String> {
-    let cache = result_policy(conn, engine_label(record.engine), record.server, record.account, None)?;
+    let masking = !masking_columns(conn, None)?.is_empty();
+    let cache = !masking && result_policy(conn, engine_label(record.engine), record.server, record.account, None)?;
     let (sets, notes) = cache_sets(if cache { record.sets } else { &[] });
     let affected = record.sets.iter().filter(|s| s.columns.is_empty())
         .map(|s| s.rows_affected as i64).reduce(|a, b| a.saturating_add(b));
     let fetched = record.sets.iter().filter(|s| !s.columns.is_empty())
         .map(|s| s.rows_affected.max(s.rows.len() as u64) as i64).reduce(|a, b| a.saturating_add(b));
-    let mut messages = record.messages.to_vec();
+    let mut messages = if masking { Vec::new() } else { record.messages.to_vec() };
     for note in notes {
         messages.push(QueryMessage::info(note));
     }
     let messages_json = serde_json::to_string(&messages).map_err(|e| e.to_string())?;
     let row_count: i64 = record.sets.iter().map(|set| set.rows.len() as i64).sum();
     let elapsed = i64::try_from(record.elapsed_ms).unwrap_or(i64::MAX);
-    let preview = sql_preview(record.sql);
+    let stored_sql = if masking { "-- Hidden by Data Masking" } else { record.sql };
+    let preview = sql_preview(stored_sql);
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute(
         "INSERT INTO queries(created_at, engine, server, database_name, sql, status, error, elapsed_ms, row_count, messages_json, account, affected, fetched)
@@ -438,9 +454,9 @@ pub fn record_query(
             engine_label(record.engine),
             record.server,
             record.database,
-            record.sql,
+            stored_sql,
             record.status,
-            record.error,
+            if masking { "" } else { record.error },
             elapsed,
             row_count,
             messages_json, record.account, affected, fetched
@@ -850,6 +866,30 @@ mod tests {
         conn.execute("UPDATE queries SET created_at='2000-01-01T00:00:00.000Z' WHERE id=?1", [id]).unwrap();
         purge(&conn, 7).unwrap();
         assert!(get_query(&conn, id).is_err());
+    }
+
+    #[test]
+    fn masking_excludes_raw_query_history_and_events() {
+        let conn = open_file(std::path::Path::new(":memory:")).unwrap();
+        masking_columns(&conn, Some(vec!["phone".into()])).unwrap();
+        let sets = [ResultSet {
+            columns: vec!["phone".into()],
+            rows: vec![vec![Some("private-value".into())]],
+            rows_affected: 1,
+            truncated: false,
+        }];
+        let messages = [QueryMessage::info("private-value")];
+        let mut record = sample(&sets, &messages);
+        record.sql = "SELECT 'private-value' AS phone";
+        record.error = "private-value";
+        let id = record_query(&conn, record, &[]).unwrap();
+        let detail = get_query(&conn, id).unwrap();
+        assert!(detail.result_sets.is_empty());
+        assert!(detail.messages.is_empty());
+        assert!(list_queries(&conn, "private-value", 10).unwrap().is_empty());
+        assert!(list_events(&conn, "private-value", 10).unwrap().is_empty());
+        masking_columns(&conn, Some(vec![])).unwrap();
+        assert!(masking_columns(&conn, None).unwrap().is_empty());
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub fn run() {
             result_export::export_chunk,
             commands::begin_manual,
             commands::finish_manual,
+            commands::monitor_snapshot,
             commands::execute_sql,
             editor::editor_metadata,
             editor::query_plan,
@@ -74,6 +75,7 @@ pub fn run() {
             commands::clear_history,
             commands::list_events,
             commands::log_event,
+            commands::masking_columns,
             commands::load_settings,
             commands::save_settings,
             commands::ask_sql

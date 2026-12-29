@@ -1,3 +1,4 @@
+import { readTemplates } from "./templates";
 import type { Monaco } from "@monaco-editor/react";
 import type { editor, Position, languages, CancellationToken } from "monaco-editor";
 import { format, type SqlLanguage } from "sql-formatter";
@@ -187,7 +188,7 @@ export function registerSqlEditor(monaco: Monaco) {
         sql,
         offset,
         catalog: { ...snapshot, engine },
-        snippets: SQL_SNIPPETS,
+        snippets: [...SQL_SNIPPETS, ...readTemplates().filter(item => item.engine === engine)],
         functions: sqlFunctions(engine),
       }).map((suggestion) => toCompletion(monaco, range, suggestion));
       return { suggestions };

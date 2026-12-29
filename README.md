@@ -1,4 +1,4 @@
-# DB Manager
+# DBCraft
 
 Desktop workspace for SQL Server, PostgreSQL, and MySQL. Connect, write a query, explore objects, design tables, and view relationship diagrams.
 

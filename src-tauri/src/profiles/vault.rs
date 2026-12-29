@@ -70,7 +70,7 @@ mod platform {
         let mut cmd = Command::new("/usr/bin/secret-tool");
         cmd.arg(action);
         if input.is_some() {
-            cmd.arg("--label=DB Manager connection");
+            cmd.arg("--label=DBCraft connection");
         }
         let mut child = cmd.args(["application", "com.dbmanager.app", "connection", id])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())

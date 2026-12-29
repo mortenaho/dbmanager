@@ -1,3 +1,11 @@
+import { useMemo as useMaskedMemo } from "react";
+import { maskResults } from "./sql/masking";
+import { MaskingDialog } from "./components/MaskingDialog";
+import { DocumentationDialog } from "./components/DocumentationDialog";
+import { SnippetDialog } from "./components/SnippetDialog";
+import { CodeGeneratorDialog } from "./components/CodeGeneratorDialog";
+import { readTemplates } from "./sql/templates";
+import { MonitorDialog } from "./components/MonitorDialog";
 import { DataCompareDialog } from "./components/DataCompareDialog";
 import { SchemaCompareDialog } from "./components/SchemaCompareDialog";
 import { CommandPalette } from "./components/CommandPalette";
@@ -28,7 +36,6 @@ import {
   saveProfile,
   scriptRoutine,
 } from "./api";
-import { sqlWithNote } from "./ask";
 import { hasPrimaryMod, isLetterKey } from "./keyboard";
 import { AskDialog } from "./components/AskDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
@@ -139,6 +146,37 @@ export default function App() {
   const pendingConnect = useRef<AbortController | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [dataCompare, setDataCompare] = useState(false);
+  const [templates, setTemplates] = useState(readTemplates);
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [maskOpen, setMaskOpen] = useState(false);
+  const [maskNames, setMaskNames] = useState<string[] | null>(null);
+  const [maskError, setMaskError] = useState("");
+  const masking = maskNames === null || maskNames.length > 0;
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const names: string[] = "__TAURI_INTERNALS__" in window
+          ? await invoke<string[]>("masking_columns")
+          : JSON.parse(localStorage.getItem("dbmanager.masking") ?? "[]");
+        if (!Array.isArray(names) || names.some(n => typeof n !== "string")) throw new Error("Invalid masking settings.");
+        if (alive) setMaskNames(names);
+      } catch (reason) { if (alive) setMaskError(errorText(reason)); }
+    };
+    void load();
+    return () => { alive = false; };
+  }, []);
+  async function saveMask(names: string[]) {
+    if (exportControl.current) throw new Error("Finish the current export first.");
+    if ("__TAURI_INTERNALS__" in window) await invoke("masking_columns", { names });
+    else localStorage.setItem("dbmanager.masking", JSON.stringify(names));
+    setMaskNames(names);
+    setMaskError("");
+    setHistoryVersion(n => n + 1);
+  }
+  const [docsOpen, setDocsOpen] = useState(false);
+  const [generatorOpen, setGeneratorOpen] = useState(false);
+  const [monitor, setMonitor] = useState<"performance" | "sessions" | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -232,6 +270,7 @@ export default function App() {
   contextRef.current = context;
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
+  const visibleResults = useMaskedMemo(() => maskResults(activeTab?.resultSets ?? [], maskNames), [activeTab?.resultSets, maskNames]);
   const activeConnection = connections.find((item) => item.id === activeTab?.connectionId) ?? null;
   const unavailable = !!activeTab?.connectionId && !targetAvailable(activeTab, activeConnection);
   const detailsConnection =
@@ -260,12 +299,12 @@ export default function App() {
     const tableDesign = tableDesigns.find((doc) => doc.id === tableDesignId);
     const tableTitle = tableDesign ? (tableDesign.name ? objectTabTitle(tableDesign.engine, tableDesign.schema, tableDesign.name) : "New Table") : "";
     const title = tableDesign
-      ? `${tableTitle} - DB Manager`
+      ? `${tableTitle} - DBCraft`
       : designActive
-        ? "Database Design - DB Manager"
+        ? "Database Design - DBCraft"
         : tab
-          ? `${tab.title}${connection ? ` - ${connection.host}` : ""} - DB Manager`
-          : "DB Manager";
+          ? `${tab.title}${connection ? ` - ${connection.host}` : ""} - DBCraft`
+          : "DBCraft";
     try {
       void getCurrentWindow().setTitle(title).catch(() => undefined);
     } catch {
@@ -1186,7 +1225,7 @@ export default function App() {
 
   async function exportSets(format: "xlsx" | "json", sets: ResultSet[], title: string) {
     if (exportControl.current) return;
-    const grids = sets.filter(set => set.columns.length);
+    const grids = maskResults(sets, maskNames).filter(set => set.columns.length);
     if (!grids.length) return showNotice("There is no result set to save.");
     const count = grids.reduce((sum,g) => sum + g.rows.length, 0);
     if (grids.some(g => g.truncated) && !window.confirm("Partial results. Export only the " + count + " loaded rows across " + grids.length + " result sets?")) return;
@@ -1495,6 +1534,7 @@ export default function App() {
   }, [tabs, connections]);
 
   async function showPlan(actual: boolean) {
+    if (masking) return showNotice("Execution plans are hidden by Data Masking.");
     const tab = tabsRef.current.find(t => t.id === activeRef.current);
     const connection = connectionsRef.current.find(c => c.id === tab?.connectionId);
     if (!tab || !connection || !targetAvailable(tab, connection)) return showNotice("Choose an online database first.");
@@ -1647,7 +1687,7 @@ export default function App() {
 
   const welcome = (
     <div className="welcome" onClick={e => { if ((e.target as HTMLElement).closest("button")) setWelcomeOpen(false); }}>
-      <h1>DB Manager</h1>
+      <h1>DBCraft</h1>
       <div className="welcome-columns">
         <section>
           <h2>Start</h2>
@@ -1878,6 +1918,12 @@ export default function App() {
           onDismiss={() => setMenu(null)}
           items={[
             { label: "Data Compare & Synchronization", hint: "", icon: <DesignIcon />, action: () => setDataCompare(true) },
+            { label: "SQL Snippets", hint: "", icon: <ScriptIcon />, action: () => setSnippetsOpen(true) },
+            { label: "Data Masking", hint: masking ? "On" : "Off", icon: <OptionsIcon />, action: () => setMaskOpen(true) },
+            { label: "Database Documentation", hint: "", icon: <ScriptIcon />, action: () => setDocsOpen(true) },
+            { label: "C# Code Generator", hint: "", icon: <DesignIcon />, action: () => setGeneratorOpen(true) },
+            { label: "Query Performance Monitor", hint: "", icon: <HistoryIcon />, action: () => setMonitor("performance") },
+            { label: "Session Manager", hint: "", icon: <ExplorerIcon />, action: () => setMonitor("sessions") },
             { label: "Schema Compare", hint: "", icon: <DesignIcon />, action: () => setCompareOpen(true) },
             { label: "Database Design", hint: "", icon: <DesignIcon />, action: () => openDesign() },
             { label: "sep" },
@@ -1894,7 +1940,7 @@ export default function App() {
           items={[
             { label: "Keyboard Shortcuts", hint: "F1", icon: <KeyboardIcon />, action: () => setHelpOpen(true) },
             { label: "sep" },
-            { label: "About DB Manager", hint: "", icon: <InfoIcon />, action: () => setAboutOpen(true) },
+            { label: "About DBCraft", hint: "", icon: <InfoIcon />, action: () => setAboutOpen(true) },
           ]}
         />
       </div>
@@ -2403,8 +2449,9 @@ export default function App() {
                   {activeTab ? (
                     <div style={{ flex: 1, minWidth: 0, display: "flex" }}>
                       <ResultsPane
-                        resultSets={activeTab.resultSets}
-                        messages={activeTab.messages}
+                        key={JSON.stringify(maskNames)}
+                        resultSets={visibleResults}
+                        messages={masking ? [{ level: "info", text: "Server messages hidden by Data Masking." }] : activeTab.messages}
                         activePane={activeTab.activePane}
                         running={activeTab.running}
                         elapsedMs={
@@ -2424,20 +2471,39 @@ export default function App() {
             </>
           )}
         </section>
-        {askOpen ? (
+        {askOpen && masking ? <aside className="ai-pane" style={{ width: aiWidth }}><p>AI is unavailable while column masking is active.</p><button onClick={() => setAskOpen(false)}>Close</button></aside> : askOpen ? (
           <>
             <div className="splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize AI" onMouseDown={(event) => startDrag("ai", event)} />
             <AskDialog
               width={aiWidth}
-              key={JSON.stringify([askConnection?.id, barDatabase, settingsOpen])}
+              key={JSON.stringify([askConnection?.id, barDatabase, settingsOpen, activeTabId, tableDesignId, editorLocked])}
               connection={askConnection}
               database={barDatabase}
               onClose={() => setAskOpen(false)}
-              onAsk={async ({ question, schema, ...review }) => {
+              capture={() => {
+                if (!activeTabId || editorLocked) return;
+                const editor = editors.current.get(activeTabId);
+                const model = editor?.getModel();
+                const range = editor?.getSelection();
+                if (!editor || !model || !range || range.isEmpty()) return;
+                const version = model.getVersionId();
+                const text = model.getValueInRange(range);
+                return { text, line: range.startLineNumber, replace(next: string) {
+                  if (activeRef.current !== activeTabId || editors.current.get(activeTabId) !== editor ||
+                      editor.getModel() !== model || model.getVersionId() !== version)
+                    throw new Error("Query changed. Select SQL and preview again.");
+                  editor.pushUndoStop();
+                  if (!editor.executeEdits("assistant", [{ range, text: next }])) throw new Error("Could not replace the selection.");
+                  editor.pushUndoStop();
+                  editor.focus();
+                }};
+              }}
+              onOpen={(sql) => {
+                if (askConnection && barDatabase) openTab(askConnection.id, barDatabase, sql, "Ask");
+              }}
+              onAsk={async ({ question, schema, provider, baseUrl, model }) => {
                 if (!askConnection || !barDatabase) throw new Error("Choose a database first.");
-                const reply = await askSql(engineLabel(askConnection.engine), barDatabase, schema, question, review);
-                openTab(askConnection.id, barDatabase, sqlWithNote(reply.sql, reply.note), "Ask");
-                showNotice(reply.note || "Draft SQL is in a new query. Press F5 to run it.");
+                return askSql(engineLabel(askConnection.engine), barDatabase, schema, question, { provider, baseUrl, model });
               }}
             />
           </>
@@ -2445,6 +2511,7 @@ export default function App() {
       </div>
 
       <footer className="status-bar" data-environment={barConnection?.environment}>
+        {masking && <button className="status-cancel" title={maskError || "Configure column masking"} onClick={() => setMaskOpen(true)}>{maskError ? "Masking error · results hidden" : maskNames ? "Masked: " + maskNames.length : "Checking masking…"}</button>}
         {barConnection && <span>{barConnection.environment || "Unspecified"}{barConnection.readOnly ? " / Read only" : ""}</span>}
         {barConnection?.offline && <button className="status-cancel" title={barConnection.connectionError} onClick={() => void refreshConnection(barConnection.id)}>Offline / Reconnect</button>}
         {activeTab?.running ? (
@@ -2511,7 +2578,7 @@ export default function App() {
           }}
         />
       ) : null}
-      {fullBackupTarget ? (
+      {fullBackupTarget && !masking ? (
         <FullBackupDialog {...fullBackupTarget} server={connections.find(c => c.id === fullBackupTarget.connectionId)?.host ?? fullBackupTarget.connectionId}
           onCancel={() => setFullBackupTarget(null)}
           onCompleted={(path) => { setFullBackupTarget(null); showNotice(`Full backup saved on SQL Server: ${path}`); }} />
@@ -2549,7 +2616,7 @@ export default function App() {
           onSubmit={(name) => applyRename(rename, name)}
         />
       ) : null}
-      {scriptJob ? (
+      {scriptJob && !masking ? (
         <ScriptDialog
           key={JSON.stringify([scriptJob.connectionId, scriptJob.database])}
           server={connections.find(c => c.id === scriptJob.connectionId)?.host ?? scriptJob.connectionId}
@@ -2609,7 +2676,7 @@ export default function App() {
           </div>
         </div>
       </div>}
-      {historyOpen ? (
+      {historyOpen && !masking ? (
         <HistoryDialog
           version={historyVersion}
           onClose={() => setHistoryOpen(false)}
@@ -2673,6 +2740,13 @@ export default function App() {
         </section>
       </div>}
       {palette && <CommandPalette close={closePalette} commands={[
+        { scope: "Tools", label: "SQL Snippets", description: "Manage local SQL templates", run: () => setSnippetsOpen(true) },
+        { scope: "Tools", label: "Data Masking", description: "Hide sensitive result columns", run: () => setMaskOpen(true) },
+        { scope: "Tools", label: "Database Documentation", description: "Preview and export catalog metadata as HTML", run: () => setDocsOpen(true) },
+        { scope: "Tools", label: "C# Code Generator", description: "Create an entity or DTO from table metadata", run: () => setGeneratorOpen(true) },
+        ...templates.map(t => ({ scope: "Snippet", label: t.label + " · " + engineLabel(t.engine), description: t.detail,
+          reason: editorLocked || !activeTab ? "Open a query first" : activeConnection?.engine !== t.engine ? "Requires " + engineLabel(t.engine) : undefined,
+          run: () => insertQuerySnippet(t.insertText) })),
         { scope: "File", label: "New Connection", description: "Connect to a database server", run: () => openConnect(null) },
         { scope: "File", label: "New Query", shortcut: "Ctrl+N", description: "Open a SQL editor", run: () => newQuery() },
         { scope: "File", label: "Open SQL File", description: "Load a script from disk", run: () => void openScriptFile() },
@@ -2685,8 +2759,27 @@ export default function App() {
         { scope: "Help", label: "Shortcuts", shortcut: "F1", description: "Show keyboard shortcuts", run: () => setHelpOpen(true) },
         { scope: "Help", label: "About", description: "Check for updates", run: () => setAboutOpen(true) },
       ]} />}
-      {dataCompare && <DataCompareDialog key={JSON.stringify(connections.map(c => [c.id, c.host, c.port, c.database, c.databases, c.offline]))} connections={connections} close={() => setDataCompare(false)}
+      {dataCompare && !masking && <DataCompareDialog key={JSON.stringify(connections.map(c => [c.id, c.host, c.port, c.database, c.databases, c.offline]))} connections={connections} close={() => setDataCompare(false)}
         save={(name, text) => saveFile(name, text, { name: "Synchronization", extensions: [name.endsWith(".sql") ? "sql" : "json"] })} />}
+      {snippetsOpen && <SnippetDialog items={templates} update={setTemplates} close={() => setSnippetsOpen(false)}
+        engine={editorLocked || !activeTab ? undefined : activeConnection?.engine} insert={insertQuerySnippet} />}
+      {maskOpen && <MaskingDialog names={maskNames ?? []}
+        columns={activeTab?.resultSets.flatMap(s => s.columns).filter(Boolean) ?? []}
+        save={saveMask} close={() => setMaskOpen(false)} />}
+      {masking && (historyOpen || scriptJob || fullBackupTarget || dataCompare || monitor === "performance") &&
+        <div className="overlay front" onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); e.currentTarget.querySelector("button")?.click(); } }}>
+          <section className="dialog small" role="alertdialog" aria-label="Data Masking">
+            <div className="dialog-body">This tool cannot guarantee column masking and is unavailable while masking is active.</div>
+            <div className="dialog-actions"><button autoFocus onClick={() => {
+              setHistoryOpen(false); setScriptJob(null); setFullBackupTarget(null); setDataCompare(false); setMonitor(null);
+            }}>Close</button></div>
+          </section>
+        </div>}
+      {docsOpen && <DocumentationDialog connections={connections} close={() => setDocsOpen(false)}
+        save={html => saveFile("DatabaseDocumentation.html", html, { name: "HTML documentation", extensions: ["html"] })} />}
+      {generatorOpen && <CodeGeneratorDialog connections={connections} close={() => setGeneratorOpen(false)}
+        save={(name, text) => saveFile(name, text, { name: "C# source", extensions: ["cs"] })} />}
+      {monitor && (!masking || monitor === "sessions") && <MonitorDialog mode={monitor} connections={connections} initial={barConnection} database={barDatabase} close={() => setMonitor(null)} />}
       {compareOpen && <SchemaCompareDialog connections={connections} close={() => setCompareOpen(false)}
         save={contents => saveFile("SchemaCompare.json", contents, { name: "Schema report", extensions: ["json"] })} />}
       {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)}

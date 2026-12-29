@@ -37,7 +37,7 @@ export function DropObjectDialog({ target, onCancel, onConfirm }: {
         <div className="dialog-body">
           <div>{connection.environment || "Unspecified"} / {connection.name} / {connection.username}@{connection.host}:{connection.port} / {database}</div>
           <strong>{connection.engine !== "mysql" && object.schema + "."}{object.name}</strong>
-          <p>{table ? "This deletes the table and all its data." : "This deletes the stored procedure."} This action cannot be undone in DB Manager.</p>
+          <p>{table ? "This deletes the table and all its data." : "This deletes the stored procedure."} This action cannot be undone in DBCraft.</p>
           <label htmlFor="drop-name">Type <b>{object.name}</b> to confirm deletion.</label>
           <input id="drop-name" autoFocus autoComplete="off" disabled={busy} value={confirmation}
             onChange={event => setConfirmation(event.target.value)} />

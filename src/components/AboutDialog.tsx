@@ -35,7 +35,7 @@ export function AboutDialog({ onClose, onHelp }: { onClose: () => void; onHelp: 
         onMouseDown={event => event.stopPropagation()}>
         <header>
           <img src="/logo.png" width={54} height={54} alt="" />
-          <div><small>MoriX</small><h2 id="about-title">DB Manager</h2></div>
+          <div><small>MoriX</small><h2 id="about-title">DBCraft</h2></div>
           <button autoFocus aria-label="Close" onClick={onClose}>×</button>
         </header>
         <div className="about-engines">

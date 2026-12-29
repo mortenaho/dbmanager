@@ -124,7 +124,7 @@ export default function App() {
   useEffect(() => {
     const tab = tabs.find((item) => item.id === activeTabId);
     const connection = connections.find((item) => item.id === tab?.connectionId);
-    const title = tab ? `${tab.title}${connection ? ` - ${connection.host}` : ""} - DB Manager` : "DB Manager";
+    const title = tab ? `${tab.title}${connection ? ` - ${connection.host}` : ""} - DBCraft` : "DBCraft";
     try {
       void getCurrentWindow().setTitle(title).catch(() => undefined);
     } catch {
@@ -884,7 +884,7 @@ export default function App() {
           items={[
             { label: "Keyboard Shortcuts", hint: "F1", action: () => setHelpOpen(true) },
             { label: "sep" },
-            { label: "About DB Manager", hint: "", action: () => setAboutOpen(true) },
+            { label: "About DBCraft", hint: "", action: () => setAboutOpen(true) },
           ]}
         />
       </div>
@@ -999,7 +999,7 @@ export default function App() {
             <div className="blank">
               <div className="blank-card">
                 <img className="app-logo" src="/logo.png" alt="" width={72} height={72} />
-                <h1>DB Manager</h1>
+                <h1>DBCraft</h1>
                 <p>Connect to SQL Server, PostgreSQL, or MySQL, then write a query and press F5.</p>
                 <div className="blank-actions">
                   {recent[0] ? (
@@ -1311,13 +1311,13 @@ export default function App() {
       {aboutOpen ? (
         <div className="overlay" onMouseDown={() => setAboutOpen(false)}>
           <div className="dialog small" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="dialog-title">About DB Manager</div>
+            <div className="dialog-title">About DBCraft</div>
             <div className="dialog-body about">
               <img className="app-logo" src="/logo.png" alt="" width={48} height={48} />
               <p className="about-brand">MoriX</p>
-              <h2>DB Manager</h2>
+              <h2>DBCraft</h2>
               <p>A desktop SQL studio for SQL Server, PostgreSQL, and MySQL.</p>
-              <p className="about-company">DB Manager is a product of MoriX.</p>
+              <p className="about-company">DBCraft is a product of MoriX.</p>
             </div>
             <div className="dialog-actions">
               <button

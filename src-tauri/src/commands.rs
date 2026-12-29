@@ -268,6 +268,60 @@ pub async fn list_databases(
 }
 
 #[tauri::command]
+pub async fn monitor_snapshot(
+    state: State<'_, DbState>,
+    connection_id: String,
+    database: String,
+    performance: bool,
+    show_text: bool,
+) -> Result<QueryResponse, String> {
+    let session = session(&state, &connection_id).await?;
+    let creds = &session.creds;
+    // Only fixed catalog queries. Never persist session samples in query history.
+    let sql = match (creds.engine, performance) {
+        (EngineKind::Postgres, false) => r#"
+            SELECT a.pid, a.backend_start::text, a.usename, a.datname, a.state,
+                   CASE WHEN l.since IS NOT NULL THEN
+                     (extract(epoch FROM clock_timestamp()-l.since)*1000)::bigint END,
+                   b.blocker, a.wait_event
+            FROM pg_catalog.pg_stat_activity a
+            LEFT JOIN LATERAL unnest(pg_catalog.pg_blocking_pids(a.pid)) b(blocker) ON true
+            LEFT JOIN LATERAL (SELECT min(waitstart) AS since FROM pg_catalog.pg_locks
+                               WHERE pid=a.pid AND NOT granted) l ON true
+            WHERE a.pid<>pg_backend_pid() AND a.backend_type='client backend'"#.to_string(),
+        (EngineKind::Mssql, false) => r#"
+            SELECT s.session_id, CONVERT(varchar(33),s.login_time,126), s.login_name,
+                   DB_NAME(COALESCE(r.database_id,s.database_id)), COALESCE(r.status,s.status),
+                   r.wait_time, NULLIF(r.blocking_session_id,0), r.wait_type
+            FROM sys.dm_exec_sessions s LEFT JOIN sys.dm_exec_requests r ON r.session_id=s.session_id
+            WHERE s.is_user_process=1 AND s.session_id<>@@SPID"#.to_string(),
+        (EngineKind::Mysql, false) => r#"
+            SELECT t.PROCESSLIST_ID, t.THREAD_ID, t.PROCESSLIST_USER, t.PROCESSLIST_DB,
+                   t.PROCESSLIST_COMMAND, TIMESTAMPDIFF(MICROSECOND,x.trx_wait_started,NOW(6)) DIV 1000,
+                   b.PROCESSLIST_ID, t.PROCESSLIST_STATE
+            FROM performance_schema.threads t
+            LEFT JOIN performance_schema.data_lock_waits w ON w.REQUESTING_THREAD_ID=t.THREAD_ID
+            LEFT JOIN performance_schema.threads b ON b.THREAD_ID=w.BLOCKING_THREAD_ID
+            LEFT JOIN information_schema.innodb_trx x ON x.trx_mysql_thread_id=t.PROCESSLIST_ID
+            WHERE t.TYPE='FOREGROUND' AND t.PROCESSLIST_ID<>CONNECTION_ID()"#.to_string(),
+        (EngineKind::Mssql, true) => format!(r#"
+            SELECT TOP (500) CONVERT(varchar(130),q.plan_handle,1), q.statement_start_offset,
+                   DATEDIFF(second,q.last_execution_time,GETDATE()), q.last_elapsed_time/1000.0,
+                   q.execution_count, q.last_worker_time/1000.0, q.last_logical_reads, {}
+            FROM sys.dm_exec_query_stats q
+            CROSS APPLY sys.dm_exec_sql_text(q.sql_handle) t
+            CROSS APPLY sys.dm_exec_plan_attributes(q.plan_handle) p
+            WHERE p.attribute='dbid' AND CONVERT(int,p.value)=DB_ID()
+            ORDER BY q.last_execution_time DESC"#,
+            if show_text { "SUBSTRING(t.text,q.statement_start_offset/2+1,(CASE q.statement_end_offset WHEN -1 THEN DATALENGTH(t.text) ELSE q.statement_end_offset END-q.statement_start_offset)/2+1)" }
+            else { "CAST(NULL AS nvarchar(max))" }),
+        _ => return Err("Use local history for this engine.".into()),
+    };
+    let mut conn = session.conn.try_lock().map_err(|_| "Connection busy. Refresh when idle.")?;
+    crate::db::execute_on(&mut conn, creds, &database, &sql, 5000, true).await
+}
+
+#[tauri::command]
 pub async fn list_objects(
     state: State<'_, DbState>,
     connection_id: String,
@@ -1469,6 +1523,11 @@ pub fn log_event(
 }
 
 #[tauri::command]
+pub fn masking_columns(history: State<'_, HistoryDb>, names: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    history.with_conn(|conn| history::masking_columns(conn, names))
+}
+
+#[tauri::command]
 pub fn load_settings(history: State<'_, HistoryDb>) -> Result<history::AppSettings, String> {
     history.with_conn(history::load_settings)
 }
@@ -1513,6 +1572,9 @@ pub async fn ask_sql(
     model: String,
 ) -> Result<ask::AskReply, String> {
     let settings = history.with_conn(history::load_settings)?;
+    if !history.with_conn(|conn| history::masking_columns(conn, None))?.is_empty() {
+        return Err("AI is disabled by Data Masking.".into());
+    }
     if settings.ai_provider != provider || settings.ai_base_url != base_url || settings.ai_model != model {
         return Err("Assistant settings changed. Preview the request again.".into());
     }

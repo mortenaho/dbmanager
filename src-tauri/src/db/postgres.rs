@@ -38,7 +38,7 @@ pub async fn connect(creds: &Credentials, database: &str) -> Result<Client, Stri
     config.user(&creds.username);
     config.password(&creds.password);
     config.dbname(database);
-    config.application_name("DB Manager");
+    config.application_name("DBCraft");
 
     if creds.ssl {
         let mut builder = native_tls::TlsConnector::builder();

@@ -446,3 +446,107 @@ test("assistant metadata warns rather than silently dropping columns", () => {
   assert.equal(schemaText([cols[2]]).text, "dbo.items(c2 int)");
   assert.equal(schemaText([]).text, "");
 });
+
+const { assistantPrompt, isDotNet } = load(resolve(root, "src/ask.ts"));
+test("assistant scopes selection and ignores unrelated editor content", () => {
+  assert.throws(() => assistantPrompt("fix", "", "", 1), /Select SQL/);
+  assert.match(assistantPrompt("fix", "error", "SELECT x", 7), /line 7:\nSELECT x/);
+  assert.doesNotMatch(assistantPrompt("draft", "count rows", "private SQL", 1), /private SQL/);
+  assert.throws(() => assistantPrompt("data", "", "", 1, 0), /positive/);
+  assert.match(assistantPrompt("data", "", "", 1, 12), /Rows per table: 12/);
+  assert.throws(() => assistantPrompt("explain", "", "x".repeat(4001), 1), /4,000/);
+});
+test("assistant separates .NET output and includes reviewed naming", () => {
+  for (const task of ["entity", "dto", "linq"]) {
+    assert.equal(isDotNet(task), true);
+    assert.match(assistantPrompt(task, "", "SELECT 1", 1, 1, "Example.Models", "Order"), /Example.Models; type: Order/);
+  }
+  assert.equal(isDotNet("index"), false);
+});
+
+const { sessions, waitChain, historyMetrics, cacheMetrics } = load(resolve(root, "src/sql/monitor.ts"));
+test("session identity survives refresh but not ID reuse and wait cycles terminate", () => {
+  const rows = [["1","start","a","db","wait","50","2"],["1","start","a","db","wait","50","3"],["2","b","b","db","wait",null,"1"],["3","c","c","db","idle",null,null]];
+  const all = sessions(rows);
+  assert.deepEqual(all[0].blockers, ["2","3"]);
+  assert.equal(waitChain(all, all[0]).length, 3);
+  assert.equal(all[2].wait, null);
+  assert.equal(all[0].identity, sessions(rows)[0].identity);
+  assert.notEqual(all[0].identity, sessions([["1","later"]])[0].identity);
+  assert.equal(sessions([["1",null]])[0].identity, "");
+});
+test("performance samples respect window, privacy, missing and zero counters", () => {
+  const rows = [0,1,2].map(id => ({ id, sql: "private", createdAt: new Date(id*1000).toISOString(), elapsedMs: 42 }));
+  const items = historyMetrics(rows, 1000, false);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].count, 2);
+  assert.equal(items[0].text, "");
+  assert.equal(items[0].cpu, null);
+  const [sample] = cacheMetrics([["plan","1","2","4","5","0",null,null]], 5000, 1000);
+  assert.equal(sample.cpu, 0);
+  assert.equal(sample.reads, null);
+  assert.equal(sample.time, 3000);
+});
+
+const { saveTemplate } = load(resolve(root, "src/sql/templates.ts"));
+test("custom snippets reserve shortcuts per engine and retain Tab stops", () => {
+  const item = { engine:"mysql", label:"myselect", detail:"custom", insertText:"SELECT ${1:column} FROM ${2:table}" };
+  const saved = saveTemplate([], -1, item);
+  assert.throws(() => saveTemplate(saved,-1,{...item,label:"MYSELECT"}), /already/);
+  assert.throws(() => saveTemplate([], -1,{...item,label:"sel"}), /already/);
+  assert.equal(saveTemplate(saved,-1,{...item,engine:"postgres"}).length,2);
+  assert.equal(saveTemplate(saved,0,{...item,detail:"updated"})[0].insertText,item.insertText);
+});
+const { generateClass, clrType, propertyName } = load(resolve(root,"src/sql/csharp.ts"));
+test("local C# mappings preserve original types, composite keys, nullable values and DTO isolation", () => {
+  const columns = ["tenant_id","class","price","note"].map((name,i) => {
+    const dataType = ["integer","integer","decimal(18,2)","varchar(42)"][i];
+    return { name,property:propertyName(name),dataType,primaryKey:i<2,nullable:i>1,clr:clrType("postgres",dataType) };
+  });
+  const render = (items,entity=true) => generateClass("sales","order","Order","Sample.Models",entity,true,items);
+  const code = render(columns);
+  assert.match(code,/Order = 1/);
+  assert.match(code,/decimal\(18,2\)/);
+  assert.match(code,/decimal\? @Price/);
+  assert.match(code,/MaxLength\(42\)/);
+  assert.doesNotMatch(render(columns,false),/Column\(|\[Key\]/);
+  assert.throws(()=>render([...columns,columns[0]]),/conflicting/);
+  assert.throws(()=>render([{...columns[0],clr:""}]),/Choose/);
+});
+
+const { renderDocumentation, signatureSql } = load(resolve(root, "src/sql/documentation.ts"));
+test("documentation escapes multilingual metadata and isolates duplicate names without row data", () => {
+  const items = ["a","b"].map(schema => ({
+    object: { schema, name: "items", kind: "table", rowCount: 123456, password: "NEVER_EXPORT" },
+    sections: [{ title: "Comments", headings: ["Description"], rows: [["توضیح <script>alert(1)</script>"]] },
+      { title: "Indexes", headings: [], rows: null }],
+  }));
+  const html = renderDocumentation("PostgreSQL", "A&B", items, "2026-01-01");
+  assert.match(html, /توضیح &lt;script&gt;/);
+  assert.match(html, /A&amp;B/);
+  assert.doesNotMatch(html, /<script>|123456|NEVER_EXPORT/);
+  assert.match(html, /Unavailable/);
+  for (const i of [0,1]) {
+    assert.ok(html.includes('href="#object-' + i + '"'));
+    assert.equal(html.split('id="object-' + i + '"').length,2);
+  }
+});
+test("routine documentation requests signatures, never bodies or parameter defaults", () => {
+  for (const engine of ["mssql","postgres","mysql"]) {
+    const sql = signatureSql(engine, "db", { schema:"sales", name:"o'brien", kind:"procedure" });
+    assert.match(sql, /o''brien/);
+    assert.doesNotMatch(sql, /routine_definition|parameter_default|prosrc/i);
+  }
+});
+
+const { maskResults } = load(resolve(root, "src/sql/masking.ts"));
+test("column masking covers aliases, duplicate columns, short values, NULL and empty values", () => {
+  const values = ["1", "", null, "۰۹۱۲", "x\\ny"];
+  const sets = [{columns:["Phone","id","PHONE"], rows:values.map(v=>[v,"keep",v])}];
+  const result = maskResults(sets, ["phone"]);
+  for (const row of result[0].rows) assert.deepEqual(row, ["••••","keep","••••"]);
+  assert.equal(sets[0].rows[0][0], "1");
+  assert.equal(maskResults(sets, []), sets);
+  assert.deepEqual(maskResults(sets, null), []);
+  assert.deepEqual(maskResults([{columns:["id"],rows:[["raw","extra"]]}],["phone"])[0].rows, [["••••"]]);
+});

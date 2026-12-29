@@ -767,7 +767,7 @@ pub async fn generate_script(
     }
     let trimmed = sql
         .lines()
-        .filter(|line| !line.starts_with("-- DB Manager") && !line.starts_with("-- Row data"))
+        .filter(|line| !line.starts_with("-- DBCraft") && !line.starts_with("-- Row data"))
         .collect::<Vec<_>>()
         .join("\n");
     if trimmed.trim().is_empty() {

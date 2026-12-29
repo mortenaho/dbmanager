@@ -52,7 +52,7 @@ export function HelpDialog({ onClose }: Props) {
       <div className="dialog help" onMouseDown={(event) => event.stopPropagation()}>
         <div className="dialog-title">Keyboard Shortcuts</div>
         <div className="dialog-body help-body">
-          <p className="help-lead">DB Manager shortcuts for queries, the editor, and results.</p>
+          <p className="help-lead">DBCraft shortcuts for queries, the editor, and results.</p>
           <div className="help-grid">
             {SECTIONS.map((section) => (
               <section key={section.title} className="help-section">
@@ -72,7 +72,7 @@ export function HelpDialog({ onClose }: Props) {
           </div>
         </div>
         <div className="dialog-actions">
-          <span className="help-credit">DB Manager · MoriX</span>
+          <span className="help-credit">DBCraft · MoriX</span>
           <span className="spacer" />
           <button className="default" type="button" onClick={onClose}>
             Close

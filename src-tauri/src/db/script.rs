@@ -313,7 +313,7 @@ pub fn full_backup_sql(database: &str, path: &str) -> Result<String, String> {
 pub fn script_header(database: &str, include_data: bool) -> String {
     let kind = if include_data { "backup" } else { "script" };
     format!(
-        "-- DB Manager {kind} of {database}\n-- Row data is limited to {SCRIPT_ROW_LIMIT} rows per table.\n\n"
+        "-- DBCraft {kind} of {database}\n-- Row data is limited to {SCRIPT_ROW_LIMIT} rows per table.\n\n"
     )
 }
 

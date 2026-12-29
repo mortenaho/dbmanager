@@ -304,3 +304,9 @@
 @media (max-width: 1100px) {
   .ssms .toolbar .more-commands { display: inline-flex; position: sticky; left: 0; z-index: 1; background: var(--studio-side); }
 }
+
+.monitor-grid { width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
+.monitor-grid :is(th, td) { padding: 6px 9px; border-bottom: 1px solid var(--studio-line); }
+.monitor-grid th { position: sticky; top: 0; background: var(--studio-side); }
+.monitor-grid tr[aria-selected=true] { background: var(--rail-active); }
+.monitor-grid button { color: var(--studio-link); background: transparent; border: 0; cursor: pointer; }

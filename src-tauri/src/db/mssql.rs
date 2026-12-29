@@ -20,7 +20,7 @@ pub async fn connect(creds: &Credentials, database: &str) -> Result<MssqlClient,
     config.host(&creds.host);
     config.port(creds.port);
     config.authentication(authentication(creds)?);
-    config.application_name("DB Manager");
+    config.application_name("DBCraft");
     if !database.is_empty() {
         config.database(database);
     }
@@ -59,7 +59,7 @@ fn authentication(creds: &Credentials) -> Result<AuthMethod, String> {
     }
     #[cfg(not(windows))]
     {
-        Err("Windows Authentication requires running DB Manager on Windows. Use SQL Server Authentication on this platform.".into())
+        Err("Windows Authentication requires running DBCraft on Windows. Use SQL Server Authentication on this platform.".into())
     }
 }
 
