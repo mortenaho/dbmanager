@@ -30,7 +30,7 @@ pub fn chat_url(base: &str) -> Result<String, String> {
         return Err("The assistant URL must start with https://.".into());
     }
     let after = if https { &base[8..] } else { &base[7..] };
-    if after.is_empty() || after.contains('@') || after.contains(' ') || after.contains('\\') {
+    if after.contains(['?', '#']) || after.is_empty() || after.contains('@') || after.contains(' ') || after.contains('\\') {
         return Err("The assistant URL is not valid.".into());
     }
     let host = after.split(['/', '?', '#']).next().unwrap_or("");
@@ -233,7 +233,13 @@ pub fn complete(
 ) -> Result<AskReply, String> {
     let user = user_prompt(engine, database, schema, question)?;
     let key = settings.ai_api_key.trim();
-    if key.is_empty() {
+    let url = chat_url(&settings.ai_base_url)?;
+    let authority = url.split_once("://").unwrap().1.split('/').next().unwrap_or("");
+    let local = matches!(host_name(authority), "127.0.0.1" | "localhost" | "::1");
+    if local && settings.ai_model.trim().is_empty() {
+        return Err("Enter the installed local model name in Tools → Options.".into());
+    }
+    if key.is_empty() && !local {
         return Err("Add an assistant API key in Tools → Options.".into());
     }
     let model = {
@@ -244,14 +250,16 @@ pub fn complete(
             model
         }
     };
-    let url = chat_url(&settings.ai_base_url)?;
     let agent = ureq::AgentBuilder::new()
+        .redirects(0)
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(60))
         .build();
-    let response = agent
-        .post(&url)
-        .set("Authorization", &format!("Bearer {key}"))
+    let mut request = agent.post(&url);
+    if !key.is_empty() {
+        request = request.set("Authorization", &format!("Bearer {key}"));
+    }
+    let response = request
         .set("Content-Type", "application/json")
         .send_json(serde_json::json!({
             "model": model,
@@ -263,18 +271,15 @@ pub fn complete(
         }));
     let body = match response {
         Ok(response) => response.into_string().map_err(|error| error.to_string())?,
-        Err(ureq::Error::Status(code, response)) => {
-            let detail = response
-                .into_string()
-                .unwrap_or_default()
-                .chars()
-                .take(400)
-                .collect::<String>();
-            return Err(format!("The assistant returned HTTP {code}. {detail}")
-                .trim()
-                .to_string());
+        Err(ureq::Error::Status(code, _)) => {
+            let hint = match code {
+                401 | 403 => "Check your API key and permissions.",
+                404 => "Check the endpoint and installed model name.",
+                _ => "Check the configured service and model.",
+            };
+            return Err(format!("Assistant HTTP {code}. {hint}"));
         }
-        Err(error) => return Err(format!("Could not reach the assistant. {error}")),
+        Err(_) => return Err("Cannot reach the assistant. Check the URL and that the model service is running.".into()),
     };
     let value: serde_json::Value = serde_json::from_str(&body)
         .map_err(|_| "The assistant response was not JSON.".to_string())?;

@@ -1508,8 +1508,14 @@ pub async fn ask_sql(
     database: String,
     schema: String,
     question: String,
+    provider: String,
+    base_url: String,
+    model: String,
 ) -> Result<ask::AskReply, String> {
     let settings = history.with_conn(history::load_settings)?;
+    if settings.ai_provider != provider || settings.ai_base_url != base_url || settings.ai_model != model {
+        return Err("Assistant settings changed. Preview the request again.".into());
+    }
     if settings.ai_provider == "codex" {
         ask::complete_codex(&engine, &database, &schema, &question).await
     } else {

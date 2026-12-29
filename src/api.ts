@@ -213,8 +213,8 @@ export function saveSettings(settings: AppSettings): Promise<AppSettings> {
   });
 }
 
-export function askSql(engine: string, database: string, schema: string, question: string): Promise<AskReply> {
-  return invoke<AskReply>("ask_sql", { engine, database, schema, question });
+export function askSql(engine: string, database: string, schema: string, question: string, review: { provider: string; baseUrl: string; model: string }): Promise<AskReply> {
+  return invoke<AskReply>("ask_sql", { engine, database, schema, question, ...review });
 }
 
 export function fullBackup(connectionId: string, database: string, path: string): Promise<void> {

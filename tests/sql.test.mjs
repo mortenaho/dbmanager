@@ -438,3 +438,11 @@ test("sync emits only selected changes and verifies untouched rows", () => {
   verifyRows(diff, compareRows(a,[...a,b[1]],mapping),keys);
   assert.throws(() => verifyRows(diff,compareRows(a,a,mapping),keys), /differs/);
 });
+
+test("assistant metadata warns rather than silently dropping columns", () => {
+  const { schemaText } = load(resolve(root, "src/ask.ts"));
+  const cols = Array.from({ length: 25 }, (_, i) => ({ schema: "dbo", table: "items", name: "c" + i, dataType: "int" }));
+  assert.equal(schemaText(cols).truncated, true);
+  assert.equal(schemaText([cols[2]]).text, "dbo.items(c2 int)");
+  assert.equal(schemaText([]).text, "");
+});

@@ -28,7 +28,7 @@ import {
   saveProfile,
   scriptRoutine,
 } from "./api";
-import { schemaText, sqlWithNote } from "./ask";
+import { sqlWithNote } from "./ask";
 import { hasPrimaryMod, isLetterKey } from "./keyboard";
 import { AskDialog } from "./components/AskDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
@@ -242,10 +242,7 @@ export default function App() {
   const barConnection = activeTableDesign ? connections.find(c => c.id === activeTableDesign.connectionId)
     : detailsConnection ?? activeConnection;
   const barDatabase = activeTableDesign?.database ?? (detailsConnection ? details?.database ?? "" : activeTab?.database ?? "");
-  const askConnection = barConnection ?? connections[0] ?? null;
-  const askTarget = askConnection
-    ? `${askConnection.name} · ${barDatabase || askConnection.database || "no database"}`
-    : "";
+  const askConnection = designActive && !activeTableDesign ? null : barConnection;
 
   useEffect(() => {
     editors.current.get(activeTabId ?? "")?.layout();
@@ -2432,16 +2429,14 @@ export default function App() {
             <div className="splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize AI" onMouseDown={(event) => startDrag("ai", event)} />
             <AskDialog
               width={aiWidth}
-              target={askTarget}
+              key={JSON.stringify([askConnection?.id, barDatabase, settingsOpen])}
+              connection={askConnection}
+              database={barDatabase}
               onClose={() => setAskOpen(false)}
-              onAsk={async (question) => {
-                const connection = barConnection ?? connectionsRef.current[0];
-                if (!connection) throw new Error("Connect to a database first.");
-                const database = barDatabase || connection.database;
-                if (!database) throw new Error("Choose a database first.");
-                const columns = await listAllColumns(connection.id, database);
-                const reply = await askSql(engineLabel(connection.engine), database, schemaText(columns).text, question);
-                openTab(connection.id, database, sqlWithNote(reply.sql, reply.note), "Ask");
+              onAsk={async ({ question, schema, ...review }) => {
+                if (!askConnection || !barDatabase) throw new Error("Choose a database first.");
+                const reply = await askSql(engineLabel(askConnection.engine), barDatabase, schema, question, review);
+                openTab(askConnection.id, barDatabase, sqlWithNote(reply.sql, reply.note), "Ask");
                 showNotice(reply.note || "Draft SQL is in a new query. Press F5 to run it.");
               }}
             />

@@ -143,7 +143,7 @@ export function SettingsDialog({ onClose, onSaved, connections }: Props) {
           ) : <>
           <div className="field">
             <label htmlFor="ai-base">Base URL</label>
-            <input id="ai-base" value={baseUrl} spellCheck={false} onChange={(event) => setBaseUrl(event.target.value)} />
+            <input id="ai-base" value={baseUrl} spellCheck={false} onChange={(event) => { setBaseUrl(event.target.value); setApiKey(""); }} />
           </div>
           <div className="field">
             <label htmlFor="ai-model">Model</label>
@@ -154,7 +154,8 @@ export function SettingsDialog({ onClose, onSaved, connections }: Props) {
             <input id="ai-key" type="password" value={apiKey} spellCheck={false} onChange={(event) => setApiKey(event.target.value)} />
           </div>
           <p className="settings-hint">
-            Any OpenAI-compatible service. The key stays in the local settings database and is used only to draft SQL.
+            <button type="button" onClick={() => { setBaseUrl("http://127.0.0.1:11434/v1"); setModel(""); setApiKey(""); }}>Use local Ollama</button>
+            Enter an installed model name. Loopback servers need no API key. Changing the address clears the key. The key stays in the local settings database and is used only to draft SQL.
           </p>
           </>}
         </div>
