@@ -1,3 +1,5 @@
+import { DataCompareDialog } from "./components/DataCompareDialog";
+import { SchemaCompareDialog } from "./components/SchemaCompareDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import { moveTab, retainedTabs, selectPane, togglePin, type Split } from "./sql/tabLayout";
 import { collectDrafts, parseDrafts } from "./sql/drafts";
@@ -136,6 +138,8 @@ export default function App() {
   const [recent, setRecent] = useState<Profile[]>([]);
   const pendingConnect = useRef<AbortController | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
+  const [dataCompare, setDataCompare] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [restorePreview, setRestorePreview] = useState<{
@@ -1876,6 +1880,8 @@ export default function App() {
           onHover={() => setMenu("Tools")}
           onDismiss={() => setMenu(null)}
           items={[
+            { label: "Data Compare & Synchronization", hint: "", icon: <DesignIcon />, action: () => setDataCompare(true) },
+            { label: "Schema Compare", hint: "", icon: <DesignIcon />, action: () => setCompareOpen(true) },
             { label: "Database Design", hint: "", icon: <DesignIcon />, action: () => openDesign() },
             { label: "sep" },
             { label: "Options...", hint: "", icon: <OptionsIcon />, action: () => setSettingsOpen(true) },
@@ -2684,6 +2690,10 @@ export default function App() {
         { scope: "Help", label: "Shortcuts", shortcut: "F1", description: "Show keyboard shortcuts", run: () => setHelpOpen(true) },
         { scope: "Help", label: "About", description: "Check for updates", run: () => setAboutOpen(true) },
       ]} />}
+      {dataCompare && <DataCompareDialog key={JSON.stringify(connections.map(c => [c.id, c.host, c.port, c.database, c.databases, c.offline]))} connections={connections} close={() => setDataCompare(false)}
+        save={(name, text) => saveFile(name, text, { name: "Synchronization", extensions: [name.endsWith(".sql") ? "sql" : "json"] })} />}
+      {compareOpen && <SchemaCompareDialog connections={connections} close={() => setCompareOpen(false)}
+        save={contents => saveFile("SchemaCompare.json", contents, { name: "Schema report", extensions: ["json"] })} />}
       {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)}
         onHelp={() => { setAboutOpen(false); setHelpOpen(true); }} />}
       {tabMenu ? (

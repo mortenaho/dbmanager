@@ -401,3 +401,40 @@ test("DBML note and indexes columns are not metadata blocks", () => {
   const model = parseDbml("Table items {\n note text\n indexes integer\n Note: 'description'\n}");
   assert.deepEqual(model.tables[0].columns.map(c => c.name), ["note", "indexes"]);
 });
+
+const { compareSchema } = load(resolve(root, "src/sql/schemaCompare.ts"));
+test("schema comparison separates FK changes, missing metadata and direction", () => {
+  const entry = { schema: "dbo", name: "items", kind: "table", definition: { columns: [{ name: "id", dataType: "int", primaryKey: true, nullable: false }], foreignKeys: [] } };
+  const fk = { ...entry, definition: { ...entry.definition, foreignKeys: [["fk", "id", "dbo", "parent", "id"]] } };
+  const status = (a, b, ignore = false) => compareSchema("mssql", a, b, ignore)[0].status;
+  assert.equal(status([entry], [fk]), "Different");
+  assert.equal(status([entry], [fk], true), "Equal");
+  assert.equal(status([entry], []), "Source only");
+  assert.equal(status([], [entry]), "Target only");
+  assert.equal(status([entry], [{ ...entry, definition: { error: "Denied" } }]), "Unknown");
+  assert.throws(() => compareSchema("postgres", [entry, entry], [], false), /Ambiguous/);
+});
+
+const { compareRows, syncPlan, verifyRows } = load(resolve(root, "src/sql/dataCompare.ts"));
+const mapping = ["org", "id", "value"].map((source,i) => ({ source, target: source, key: i < 2 }));
+test("data comparison preserves composite keys, NULL, empty text and case", () => {
+  const values = [null, "", "0", "a", "A"];
+  const rows = values.map((v,i) => ["1", String(i), v]);
+  const diff = compareRows(rows, rows.map((r,i) => [...r.slice(0,2),values[(i+1)%5]]), mapping);
+  assert.equal(diff.filter(d => d.status === "Update").length, 5);
+  assert.throws(() => compareRows([rows[0],rows[0]], [], mapping), /Duplicate/);
+  assert.throws(() => compareRows([], [[null,"1",""]], mapping), /NULL/);
+  assert.throws(() => compareRows([], [], []), /key/);
+});
+test("sync emits only selected changes and verifies untouched rows", () => {
+  const a = [["a","1","O'Brien"],["b","1",null]], b = [["a","1","old"],["c","2","keep"]];
+  const diff = compareRows(a,b,mapping);
+  const selected = diff.filter(d => d.status !== "Delete");
+  const sql = syncPlan("postgres", '"items"', mapping, selected);
+  assert.equal(sql.length,2);
+  assert.match(sql[0], /^INSERT.*NULL/);
+  assert.match(sql[1], /O''Brien.*WHERE "org".*AND "id"/);
+  const keys = new Set(selected.map(d => d.key));
+  verifyRows(diff, compareRows(a,[...a,b[1]],mapping),keys);
+  assert.throws(() => verifyRows(diff,compareRows(a,a,mapping),keys), /differs/);
+});
